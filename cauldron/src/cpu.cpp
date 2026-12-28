@@ -925,6 +925,93 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
+        // 16. Minimal NEON/FP support for memset/memcpy (MOVI Vd.2D, #0, LDR/STR Qt, LDP/STP Qt)
+        if (insn == 0x6F00E400u || (insn & 0xBF00FC00u) == 0x2F00E400u) {
+            // MOVI Vd.2D, #0 (and general zero-init forms)
+            const unsigned rd = insn & 0x1F;
+            const unsigned cmode = (insn >> 12) & 0xF;
+            const unsigned op = (insn >> 29) & 1;
+            const uint64_t abcdefgh = (((insn >> 16) & 0x7) << 5) | ((insn >> 5) & 0x1F);
+            uint64_t val = 0;
+            if (cmode == 0xE && op == 1) {
+                for (int b = 0; b < 8; ++b) {
+                    if ((abcdefgh >> b) & 1) val |= (0xFFULL << (b * 8));
+                }
+            } else {
+                val = abcdefgh;
+            }
+            state_.v[rd][0] = val;
+            state_.v[rd][1] = ((insn >> 30) & 1) ? val : 0;
+            state_.pc = next_pc;
+            continue;
+        }
+        // STR/LDR Qt (unsigned offset, 128-bit)
+        if ((insn & 0xFF800000u) == 0x3D800000u || (insn & 0xFF800000u) == 0x3DC00000u) {
+            const bool is_load = (insn >> 22) & 1;
+            const uint64_t imm12 = (insn >> 10) & 0xFFF;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t addr = get_reg_sp(state_, rn, true) + (imm12 << 4);
+            if (is_load) {
+                if (!mem_.read(addr, state_.v[rt].data(), 16)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "LDR Q fault";
+                    return res;
+                }
+            } else {
+                if (!mem_.write(addr, state_.v[rt].data(), 16)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "STR Q fault";
+                    return res;
+                }
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+        // LDP/STP Qt (128-bit signed offset / pre / post)
+        if ((insn & 0xFE000000u) == 0xAC000000u || (insn & 0xFE000000u) == 0xAE000000u) {
+            const bool is_load = (insn >> 22) & 1;
+            const unsigned mode = (insn >> 23) & 0x3;
+            const int64_t imm = static_cast<int64_t>(sext((insn >> 15) & 0x7Fu, 7)) * 16;
+            const unsigned rt2 = (insn >> 10) & 0x1F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t base = get_reg_sp(state_, rn, true);
+            const uint64_t addr = (mode == 1) ? base : (base + imm);
+            if (is_load) {
+                if (!mem_.read(addr, state_.v[rt].data(), 16) ||
+                    !mem_.read(addr + 16, state_.v[rt2].data(), 16)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "LDP Q fault";
+                    return res;
+                }
+            } else {
+                if (!mem_.write(addr, state_.v[rt].data(), 16) ||
+                    !mem_.write(addr + 16, state_.v[rt2].data(), 16)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "STP Q fault";
+                    return res;
+                }
+            }
+            if (mode == 1 || mode == 3) {
+                set_reg_sp(state_, rn, base + imm, true);
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
         res.reason = CpuStopReason::UnimplementedInstruction;
         res.steps = i;
         res.fault_addr = pc;

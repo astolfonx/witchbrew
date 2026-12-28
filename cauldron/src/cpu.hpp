@@ -11,6 +11,7 @@ class MemorySpace;
 
 struct CpuState {
     std::array<uint64_t, 31> x{};  // X0..X30 (X30 = LR)
+    std::array<std::array<uint64_t, 2>, 32> v{};  // V0..V31 (128-bit NEON/FP)
     uint64_t sp = 0;
     uint64_t pc = 0;
     uint64_t pstate = 0;  // bits: N=31, Z=30, C=29, V=28
