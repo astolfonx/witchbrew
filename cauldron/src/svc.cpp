@@ -279,13 +279,12 @@ bool SvcDispatcher::handle_ipc(CpuState& /*state*/, uint64_t buf_addr) {
     // type 4 = Request (e.g. sm:GetService) -> include 1 move handle so libnx gets a valid handle.
     if (req_type == 4) {
         const uint32_t svc_handle = next_handle_++;
-        const uint32_t resp[12] = {
+        const uint32_t resp[10] = {
             0x00000000u,          // tag
             0x80000008u,          // data_words=8, has_special_header=1
-            0x00000002u,          // num_move_handles=1 (bits 4:1)
-            svc_handle,           // moved handle
-            0x00000000u, 0x00000000u,  // padding to 16-byte alignment
-            0x4F434653u,          // "SFCO"
+            0x00000002u,          // num_move_handles=1 (bits 3:1)
+            svc_handle,           // moved handle (total so far: 16 bytes -> already 16B aligned)
+            0x4F434653u,          // "SFCO" at offset 0x10
             0x00000000u,          // version
             0x00000000u,          // Result = OK
             0x00000000u,
