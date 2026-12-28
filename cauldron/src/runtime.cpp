@@ -69,7 +69,7 @@ bool Runtime::load(const NroImage& nro, std::string& error) {
     CpuState& st = cpu_.state();
     st = CpuState{};
     st.pc = code_base + nro.text.offset;
-    st.sp = MemorySpace::kStackBase + MemorySpace::kStackSize;
+    st.sp = MemorySpace::kStackBase + MemorySpace::kStackSize - 0x4000;
     st.tpidrro_el0 = MemorySpace::kTlsBase;
     st.tpidr_el0 = MemorySpace::kTlsBase + 0x200;
     st.x[0] = 0;  // config pointer (0 = direct execution)
