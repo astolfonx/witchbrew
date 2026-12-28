@@ -641,13 +641,13 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
         // 13. MRS / MSR (system registers)
         if ((insn & 0xFFF00000u) == 0xD5300000u) {  // MRS Xt, sysreg
             const unsigned rt = insn & 0x1F;
-            const uint32_t sysreg = (insn >> 5) & 0xFFFFu;
+            const uint32_t sysreg = insn & 0xFFFFFFE0u;
             uint64_t val = 0;
             switch (sysreg) {
-                case 0xDF02: val = state_.tpidr_el0; break;    // TPIDR_EL0
-                case 0xDF03: val = state_.tpidrro_el0; break;  // TPIDRRO_EL0
-                case 0xDF80: val = state_.cntfrq_el0; break;   // CNTFRQ_EL0
-                case 0xDF81: val = state_.cntpct_el0; break;   // CNTPCT_EL0
+                case 0xD53BD040u: val = state_.tpidr_el0; break;    // TPIDR_EL0
+                case 0xD53BD060u: val = state_.tpidrro_el0; break;  // TPIDRRO_EL0
+                case 0xD53BE000u: val = state_.cntfrq_el0; break;   // CNTFRQ_EL0
+                case 0xD53BE020u: val = state_.cntpct_el0; break;   // CNTPCT_EL0
                 default: val = 0; break;  // Safe fallback (avoids Eden v0.2.1 MRS unreachable)
             }
             set_reg_zr(state_, rt, val, true);
@@ -656,8 +656,8 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
         }
         if ((insn & 0xFFF00000u) == 0xD5100000u) {  // MSR sysreg, Xt
             const unsigned rt = insn & 0x1F;
-            const uint32_t sysreg = (insn >> 5) & 0xFFFFu;
-            if (sysreg == 0xDF02) {  // TPIDR_EL0
+            const uint32_t sysreg = insn & 0xFFFFFFE0u;
+            if (sysreg == 0xD51BD040u) {  // TPIDR_EL0
                 state_.tpidr_el0 = get_reg_zr(state_, rt, true);
             }
             state_.pc = next_pc;
