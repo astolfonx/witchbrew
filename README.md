@@ -18,14 +18,14 @@ Witchbrew is a Nintendo Switch homebrew port that loads the Android ARM64 Roblox
   - **Linux:** `git`, `make`, `gcc`, `python3` (with `venv`).
   - **Windows (MSYS2 UCRT64):** `git`, `make`, `gcc`, `flex`, `bison`, `m4`, `patch`, `diffutils`, `mingw-w64-ucrt-x86_64-zig`, `mingw-w64-ucrt-x86_64-python`, `mingw-w64-ucrt-x86_64-meson`, `mingw-w64-ucrt-x86_64-python-mako`, `mingw-w64-ucrt-x86_64-python-setuptools`.
 
-No devkitPro installation is required: `switch/toolchain/build.sh` builds a self-contained toolchain using Zig's clang/lld, newlib, libnx, libc++, and Mesa from source.
+No devkitPro installation is required: `build.py` builds a self-contained toolchain using Zig's clang/lld, newlib, libnx, libc++, and Mesa from source.
 
 ## Building
 
 ### Console build (Atmosphere + hbmenu)
 
 ```bash
-./switch/toolchain/build.sh
+python3 build.py
 ```
 
 Output: `switch/build/witchbrew.nro`.
@@ -35,7 +35,7 @@ Output: `switch/build/witchbrew.nro`.
 Emulators start NROs directly without hbmenu title takeover and do not deliver data-abort exceptions to user code. Use `--emulator` to build a variant that backs memory eagerly on `mmap`/`mprotect`:
 
 ```bash
-./switch/toolchain/build.sh --emulator
+python3 build.py --emulator
 ```
 
 Output: `switch/build/witchbrew-emulator.nro`.
@@ -43,7 +43,7 @@ Output: `switch/build/witchbrew-emulator.nro`.
 To rebuild only the port after the toolchain is built:
 
 ```bash
-./switch/toolchain/build.sh [--emulator] port
+python3 build.py [--emulator] port
 ```
 
 ### MSYS2 UCRT64 notes
