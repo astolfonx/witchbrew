@@ -638,6 +638,29 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
+        // 12f. SMADDL / SMSUBL / UMADDL / UMSUBL (32x32->64 multiply-add/sub)
+        if ((insn & 0xFF600000u) == 0x9B200000u) {
+            const bool is_unsigned = (insn >> 23) & 1;
+            const bool is_sub = (insn >> 15) & 1;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned ra = (insn >> 10) & 0x1F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_zr(state_, ra, true);
+            uint64_t prod = 0;
+            if (is_unsigned) {
+                prod = uint64_t(static_cast<uint32_t>(get_reg_zr(state_, rn, false))) *
+                       uint64_t(static_cast<uint32_t>(get_reg_zr(state_, rm, false)));
+            } else {
+                prod = static_cast<uint64_t>(
+                    int64_t(static_cast<int32_t>(get_reg_zr(state_, rn, false))) *
+                    int64_t(static_cast<int32_t>(get_reg_zr(state_, rm, false))));
+            }
+            set_reg_zr(state_, rd, is_sub ? (a - prod) : (a + prod), true);
+            state_.pc = next_pc;
+            continue;
+        }
+
         // 13. MRS / MSR (system registers)
         if ((insn & 0xFFF00000u) == 0xD5300000u) {  // MRS Xt, sysreg
             const unsigned rt = insn & 0x1F;
