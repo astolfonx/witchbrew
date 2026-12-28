@@ -127,6 +127,10 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
             const uint64_t out_ptr = state.x[0];
             const uint64_t query_addr = state.x[2];
             const MemoryInfo info = mem_.query_memory(query_addr);
+            if (trace_) {
+                console_.info("QueryMemory(" + hex64(query_addr) + ") -> base=" + hex64(info.addr) +
+                              " size=" + hex64(info.size) + " type=" + hex64(info.type));
+            }
             mem_.write(out_ptr, &info, sizeof(info));
             state.x[0] = kResultSuccess;
             state.x[1] = 0;  // page_info
