@@ -946,7 +946,7 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
         // STR/LDR Qt (unsigned offset, 128-bit)
-        if ((insn & 0xFF800000u) == 0x3D800000u || (insn & 0xFF800000u) == 0x3DC00000u) {
+        if ((insn & 0xFFC00000u) == 0x3D800000u || (insn & 0xFFC00000u) == 0x3DC00000u) {
             const bool is_load = (insn >> 22) & 1;
             const uint64_t imm12 = (insn >> 10) & 0xFFF;
             const unsigned rn = (insn >> 5) & 0x1F;
