@@ -480,6 +480,33 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
+        // 12d. UMULH Xd, Xn, Xm (high 64 bits of unsigned 64x64 multiply)
+        if ((insn & 0xFFE0FC00u) == 0x9BC07C00u) {
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const unsigned __int128 a = get_reg_zr(state_, rn, true);
+            const unsigned __int128 b = get_reg_zr(state_, rm, true);
+            set_reg_zr(state_, rd, static_cast<uint64_t>((a * b) >> 64), true);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 12e. MADD / MSUB / MUL (32-bit and 64-bit)
+        if ((insn & 0x7FE00000u) == 0x1B000000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const bool is_sub = (insn >> 15) & 1;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned ra = (insn >> 10) & 0x1F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_zr(state_, ra, is64);
+            const uint64_t prod = get_reg_zr(state_, rn, is64) * get_reg_zr(state_, rm, is64);
+            set_reg_zr(state_, rd, is_sub ? (a - prod) : (a + prod), is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
         // 13. MRS / MSR (system registers)
         if ((insn & 0xFFF00000u) == 0xD5300000u) {  // MRS Xt, sysreg
             const unsigned rt = insn & 0x1F;
