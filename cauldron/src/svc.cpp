@@ -352,24 +352,43 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
         if (dom_obj_id == 0x5) {
             // ICommonStateGetter
             switch (dom_cmd) {
+                case 0x0:  // GetEventHandle
+                    out_data0 = out_obj_id;  // event handle
+                    out_data1 = 0;
+                    break;
                 case 0x1:  // ReceiveMessage
                     out_rc = 0x680u;  // AM NoMessages
                     out_data0 = 0;
                     out_data1 = 0;
                     has_out_object = false;
                     break;
+                case 0x5:  // GetOperationMode
+                    out_data0 = 0;  // Handheld
+                    out_data1 = 0;
+                    has_out_object = false;
+                    break;
+                case 0x6:  // GetPerformanceMode
+                    out_data0 = 0;  // Handheld
+                    out_data1 = 0;
+                    has_out_object = false;
+                    break;
                 case 0x9:  // GetCurrentFocusState
-                    out_data0 = 1u;
+                    out_data0 = 1u;  // InFocus
                     out_data1 = 0;
                     has_out_object = false;
                     break;
-                case 0x0:  // GetOperationMode
-                    out_data0 = 0;  // Handheld
+                case 0xd:  // GetAcquiredSleepLockEvent
+                    out_data0 = out_obj_id;
                     out_data1 = 0;
-                    has_out_object = false;
                     break;
-                case 0x2:  // GetPerformanceMode
-                    out_data0 = 0;  // Handheld
+                default:
+                    break;
+            }
+        } else if (dom_obj_id == 0x3) {
+            // IApplicationFunctions
+            switch (dom_cmd) {
+                case 0x28:  // NotifyRunning -> bool
+                    out_data0 = 0;
                     out_data1 = 0;
                     has_out_object = false;
                     break;
