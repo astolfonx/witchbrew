@@ -345,23 +345,37 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
                           " -> out_obj=" + hex64(out_obj_id));
         }
 
+        uint32_t out_rc = 0;
+        uint32_t out_data0 = out_obj_id;
+        uint32_t out_data1 = 1u;  // FocusState = InFocus (1) when queried
+        if (dom_obj_id == 0x5 && dom_cmd == 0x1) {
+            // ICommonStateGetter::ReceiveMessage -> Result 0x680 (AM NoMessages)
+            out_rc = 0x680u;
+            out_data0 = 0;
+            out_data1 = 0;
+        } else if (dom_obj_id == 0x5 && dom_cmd == 0x9) {
+            // ICommonStateGetter::GetCurrentFocusState -> InFocus (1)
+            out_data0 = 1u;
+            out_data1 = 0;
+        }
+
         const uint32_t resp[16] = {
             0x00000000u,          // tag
             0x0000000Cu,          // data_words=12, no special header
             0x00000000u, 0x00000000u,  // padding to 16-byte alignment
             // CmifDomainOutHeader (16 bytes)
-            0x00000001u,          // num_out_objects = 1
+            (out_rc == 0) ? 0x00000001u : 0x00000000u,  // num_out_objects
             0x00000000u,          // padding
             0x00000000u,
             0x00000000u,
             // CmifOutHeader ("SFCO")
             0x4F434653u,          // "SFCO"
             0x00000000u,          // version
-            0x00000000u,          // Result = OK
+            out_rc,               // Result
             0x00000000u,
             // Out object id array / output data
-            out_obj_id,
-            0x00000001u,          // FocusState = InFocus (1) when queried
+            out_data0,
+            out_data1,
             0x00000000u,
             0x00000000u,
         };
