@@ -297,6 +297,13 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
     const bool is_sm_get_service = (req_type == 4 && state.x[0] == 0x100 && cmd_id == 1);
     if (is_sm_get_service) {
         const uint32_t svc_handle = next_handle_++;
+        std::string svc_name;
+        svc_name.resize(8);
+        mem_.read(buf_addr + 0x20, svc_name.data(), 8);
+        while (!svc_name.empty() && svc_name.back() == '\0') svc_name.pop_back();
+        if (trace_) {
+            console_.info("sm:GetService(\"" + svc_name + "\") -> handle " + hex64(svc_handle));
+        }
         const uint32_t resp[10] = {
             0x00000000u,          // tag
             0x80000008u,          // data_words=8, has_special_header=1
