@@ -333,6 +333,18 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
     // Domain Request (type 4 on a domain session): return CmifDomainOutHeader + SFCO + out_object_id.
     if (req_type == 4 && is_domain) {
         const uint32_t out_obj_id = next_object_id_++;
+        // Log the real domain object_id and command id (after CmifDomainInHeader at +0x10).
+        uint32_t dom_hdr[8] = {};
+        mem_.read(buf_addr + 0x10, dom_hdr, sizeof(dom_hdr));
+        const uint32_t dom_obj_id = dom_hdr[1];
+        const uint32_t dom_cmd = dom_hdr[6];
+        if (trace_) {
+            console_.info("domain IPC handle=" + hex64(handle) +
+                          " obj=" + hex64(dom_obj_id) +
+                          " cmd=" + hex64(dom_cmd) +
+                          " -> out_obj=" + hex64(out_obj_id));
+        }
+
         const uint32_t resp[16] = {
             0x00000000u,          // tag
             0x0000000Cu,          // data_words=12, no special header
@@ -347,9 +359,9 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
             0x00000000u,          // version
             0x00000000u,          // Result = OK
             0x00000000u,
-            // Out object id array
+            // Out object id array / output data
             out_obj_id,
-            0x00000000u,
+            0x00000001u,          // FocusState = InFocus (1) when queried
             0x00000000u,
             0x00000000u,
         };
