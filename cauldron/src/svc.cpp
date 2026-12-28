@@ -348,15 +348,64 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
         uint32_t out_rc = 0;
         uint32_t out_data0 = out_obj_id;
         uint32_t out_data1 = 1u;  // FocusState = InFocus (1) when queried
-        if (dom_obj_id == 0x5 && dom_cmd == 0x1) {
-            // ICommonStateGetter::ReceiveMessage -> Result 0x680 (AM NoMessages)
-            out_rc = 0x680u;
-            out_data0 = 0;
-            out_data1 = 0;
-        } else if (dom_obj_id == 0x5 && dom_cmd == 0x9) {
-            // ICommonStateGetter::GetCurrentFocusState -> InFocus (1)
-            out_data0 = 1u;
-            out_data1 = 0;
+        bool has_out_object = true;
+        if (dom_obj_id == 0x5) {
+            // ICommonStateGetter
+            switch (dom_cmd) {
+                case 0x1:  // ReceiveMessage
+                    out_rc = 0x680u;  // AM NoMessages
+                    out_data0 = 0;
+                    out_data1 = 0;
+                    has_out_object = false;
+                    break;
+                case 0x9:  // GetCurrentFocusState
+                    out_data0 = 1u;
+                    out_data1 = 0;
+                    has_out_object = false;
+                    break;
+                case 0x0:  // GetOperationMode
+                    out_data0 = 0;  // Handheld
+                    out_data1 = 0;
+                    has_out_object = false;
+                    break;
+                case 0x2:  // GetPerformanceMode
+                    out_data0 = 0;  // Handheld
+                    out_data1 = 0;
+                    has_out_object = false;
+                    break;
+                default:
+                    break;
+            }
+        } else if (dom_obj_id == 0x2) {
+            // IApplicationProxy
+            switch (dom_cmd) {
+                case 0x0:  // GetCommonStateGetter
+                case 0x1:  // GetSelfController
+                case 0x2:  // GetWindowController
+                case 0x3:  // GetAudioController
+                case 0x4:  // GetDisplayController
+                case 0x5:  // GetProcessWindingController
+                case 0xb:  // GetLibraryAppletSelfAccessor
+                case 0x14: // GetApplicationFunctions
+                case 0x64: // GetDebugFunctions
+                    out_data0 = out_obj_id;
+                    out_data1 = 1u;
+                    break;
+                default:
+                    break;
+            }
+        } else if (dom_obj_id == 0x7) {
+            // IWindowController
+            switch (dom_cmd) {
+                case 0x1:  // GetAppletResourceUserId
+                    out_data0 = 0;
+                    out_data1 = 0;
+                    has_out_object = false;
+                    break;
+                case 0x0:  // AcquireRightsToUseIdentityInfo
+                default:
+                    break;
+            }
         }
 
         const uint32_t resp[16] = {
