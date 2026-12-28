@@ -312,6 +312,13 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
         return true;
     }
 
+    // Control messages (type 5):
+    //   cmd 0 = ConvertCurrentObjectToDomain -> return object_id = 1
+    //   cmd 3 = QueryPointerBufferSize       -> return size = 0x4000
+    const uint32_t out_word0 = (req_type == 5 && cmd_id == 0) ? 1u
+                             : (req_type == 5 && cmd_id == 3) ? 0x4000u
+                             : 0u;
+
     // Default CMIF response with Result = 0 and no handles.
     const uint32_t resp[12] = {
         0x00000000u,          // tag
@@ -321,7 +328,7 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
         0x00000000u,          // version
         0x00000000u,          // Result = OK
         0x00000000u,
-        0x00000000u,
+        out_word0,            // object_id (cmd 0) or pointer buffer size (cmd 3)
         0x00000000u,
         0x00000000u,
         0x00000000u,
