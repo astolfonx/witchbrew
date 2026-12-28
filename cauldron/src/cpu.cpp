@@ -480,6 +480,46 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
+        // 14b. Load/Store register (immediate post-index / pre-index, e.g. STRB W1, [X8], #1)
+        if ((insn & 0x3B200400u) == 0x38000400u) {
+            const unsigned size_pow = (insn >> 30) & 0x3;
+            const unsigned bytes = 1u << size_pow;
+            const unsigned opc = (insn >> 22) & 0x3;
+            const int64_t imm9 = static_cast<int64_t>(sext((insn >> 12) & 0x1FFu, 9));
+            const bool is_pre = (insn >> 11) & 1;  // 0=post-index, 1=pre-index
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t base = get_reg_sp(state_, rn, true);
+            const uint64_t addr = is_pre ? (base + imm9) : base;
+            if (opc == 0) {  // STR*
+                if (!write_sized(mem_, addr, bytes, get_reg_zr(state_, rt, size_pow == 3))) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "store fault (pre/post-index)";
+                    return res;
+                }
+            } else {  // LDR* / LDRS*
+                uint64_t val = 0;
+                if (!read_sized(mem_, addr, bytes, val)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "load fault (pre/post-index)";
+                    return res;
+                }
+                if (opc == 2 || opc == 3) {
+                    val = sext(val, static_cast<int>(bytes * 8));
+                }
+                set_reg_zr(state_, rt, val, (opc == 2) || (size_pow == 3));
+            }
+            set_reg_sp(state_, rn, base + imm9, true);
+            state_.pc = next_pc;
+            continue;
+        }
+
         // 15. Load/Store pair (LDP/STP signed offset, pre/post-index)
         if ((insn & 0x3A000000u) == 0x28000000u) {
             const unsigned opc = (insn >> 30) & 0x3;
