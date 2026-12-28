@@ -271,21 +271,30 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
     }
 }
 
-bool SvcDispatcher::handle_ipc(CpuState& /*state*/, uint64_t buf_addr) {
+bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
     // Non-recursive HIPC stub response: avoids Eden v0.2.1's Service.NVDRV recursion.
     uint32_t hdr[2] = {0, 0};
     if (!mem_.read(buf_addr, hdr, sizeof(hdr))) {
         return true;
     }
     const uint32_t req_type = hdr[0] & 0xFFFFu;
+    uint32_t cmd_id = 0;
+    uint32_t magic = 0;
+    uint32_t req_words[12] = {};
+    if (mem_.read(buf_addr + 0x10, req_words, sizeof(req_words))) {
+        magic = req_words[0];
+        cmd_id = req_words[2];
+    }
     if (trace_) {
-        console_.info("IPC SendSyncRequest type=" + hex64(req_type) +
-                      " (stubbed OK, no NVDRV recursion)");
+        console_.info("IPC SendSyncRequest handle=" + hex64(state.x[0]) +
+                      " type=" + hex64(req_type) +
+                      " magic=" + hex64(magic) +
+                      " cmd=" + hex64(cmd_id));
     }
 
-    // Build a valid CMIF/HIPC response header + SFCO ("SFCO" = 0x4F434653).
-    // type 4 = Request (e.g. sm:GetService) -> include 1 move handle so libnx gets a valid handle.
-    if (req_type == 4) {
+    // sm: (handle 0x100) cmd 1 = GetService -> return a moved service handle.
+    const bool is_sm_get_service = (req_type == 4 && state.x[0] == 0x100 && cmd_id == 1);
+    if (is_sm_get_service) {
         const uint32_t svc_handle = next_handle_++;
         const uint32_t resp[10] = {
             0x00000000u,          // tag
@@ -303,13 +312,18 @@ bool SvcDispatcher::handle_ipc(CpuState& /*state*/, uint64_t buf_addr) {
         return true;
     }
 
-    const uint32_t resp[8] = {
+    // Default CMIF response with Result = 0 and no handles.
+    const uint32_t resp[12] = {
         0x00000000u,          // tag
-        0x00000004u,          // data_words=4, no special header
-        0x00000000u, 0x00000000u,  // padding
+        0x00000008u,          // data_words=8, no special header
+        0x00000000u, 0x00000000u,  // padding to 16-byte alignment
         0x4F434653u,          // "SFCO"
         0x00000000u,          // version
         0x00000000u,          // Result = OK
+        0x00000000u,
+        0x00000000u,
+        0x00000000u,
+        0x00000000u,
         0x00000000u,
     };
     mem_.write(buf_addr, resp, sizeof(resp));
