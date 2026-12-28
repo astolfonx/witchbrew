@@ -1,7 +1,7 @@
 # Witchbrew
 
 <div align="center">
-  <img src="logo/witchbrewlogo.png" alt="Logo" width="200">
+  <img src="logo/witchbrewlogo.png" alt="Logo" width="500">
 </div>
 
 Witchbrew is a Nintendo Switch homebrew port that loads the Android ARM64 Roblox engine (`libroblox.so`) directly on Horizon OS without emulation or devkitPro.
