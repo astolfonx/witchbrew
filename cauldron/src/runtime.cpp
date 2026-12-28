@@ -60,6 +60,13 @@ bool Runtime::load(const NroImage& nro, std::string& error) {
         return false;
     }
 
+    // Map a zeroed guard page block right above the stack so tail LDP Q reads don't fault.
+    if (!mem_.map_region(MemorySpace::kStackBase + MemorySpace::kStackSize, 0x10000,
+                         MemoryState::Normal, PermRW, error)) {
+        error = "failed to map stack guard: " + error;
+        return false;
+    }
+
     if (!mem_.map_region(MemorySpace::kTlsBase, MemorySpace::kTlsSize, MemoryState::ThreadLocal,
                          PermRW, error)) {
         error = "failed to map TLS: " + error;
