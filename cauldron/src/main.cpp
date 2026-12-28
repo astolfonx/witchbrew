@@ -38,12 +38,12 @@ int main(int argc, char** argv) {
     }
 
     if (nro_path.empty()) {
-        std::cout << "cauldron 0.6.11\n";
+        std::cout << "cauldron 0.6.12\n";
         std::cout << "usage: cauldron <witchbrew.nro> [--headless] [--run] [--trace-svc] [--steps N]\n";
         return 2;
     }
 
-    console.info("starting Witchbrew-only Switch runtime (cauldron v0.6.11: MRS fix + NEON/FP + HIPC sm:/NVDRV)");
+    console.info("starting Witchbrew-only Switch runtime (cauldron v0.6.12: MRS fix + NEON/FP + HIPC sm:/NVDRV)");
 
     cauldron::NroImage nro;
     std::string err;
@@ -73,6 +73,25 @@ int main(int argc, char** argv) {
             console.info(buf);
         } else {
             console.warn(buf);
+            if (res.reason == cauldron::CpuStopReason::MemoryFault) {
+                const auto& st = runtime.cpu().state();
+                char rbuf[384];
+                std::snprintf(rbuf, sizeof(rbuf),
+                              "regs: x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx x19=0x%llx x20=0x%llx x21=0x%llx x22=0x%llx x23=0x%llx x24=0x%llx sp=0x%llx lr=0x%llx",
+                              static_cast<unsigned long long>(st.x[0]),
+                              static_cast<unsigned long long>(st.x[1]),
+                              static_cast<unsigned long long>(st.x[2]),
+                              static_cast<unsigned long long>(st.x[3]),
+                              static_cast<unsigned long long>(st.x[19]),
+                              static_cast<unsigned long long>(st.x[20]),
+                              static_cast<unsigned long long>(st.x[21]),
+                              static_cast<unsigned long long>(st.x[22]),
+                              static_cast<unsigned long long>(st.x[23]),
+                              static_cast<unsigned long long>(st.x[24]),
+                              static_cast<unsigned long long>(st.sp),
+                              static_cast<unsigned long long>(st.x[30]));
+                console.warn(rbuf);
+            }
         }
     }
 
