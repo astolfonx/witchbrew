@@ -1,0 +1,198 @@
+#include "svc.hpp"
+
+#include "console.hpp"
+#include "cpu.hpp"
+#include "memory.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <thread>
+
+namespace cauldron {
+
+namespace {
+
+constexpr uint32_t kResultSuccess = 0x0;
+constexpr uint32_t kResultNotImplemented = 0x1E01;
+
+// Horizon SVC numbers (AArch64).
+constexpr uint32_t kSvcSetHeapSize = 0x01;
+constexpr uint32_t kSvcSetMemoryPermission = 0x02;
+constexpr uint32_t kSvcSetMemoryAttribute = 0x03;
+constexpr uint32_t kSvcMapMemory = 0x04;
+constexpr uint32_t kSvcUnmapMemory = 0x05;
+constexpr uint32_t kSvcQueryMemory = 0x06;
+constexpr uint32_t kSvcExitProcess = 0x07;
+constexpr uint32_t kSvcSleepThread = 0x0B;
+constexpr uint32_t kSvcGetThreadPriority = 0x0C;
+constexpr uint32_t kSvcSetThreadPriority = 0x0D;
+constexpr uint32_t kSvcCloseHandle = 0x16;
+constexpr uint32_t kSvcGetSystemTick = 0x1E;
+constexpr uint32_t kSvcBreak = 0x26;
+constexpr uint32_t kSvcOutputDebugString = 0x27;
+constexpr uint32_t kSvcGetInfo = 0x29;
+constexpr uint32_t kSvcMapProcessCodeMemory = 0x4B;
+constexpr uint32_t kSvcUnmapProcessCodeMemory = 0x4C;
+
+std::string hex64(uint64_t v) {
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(v));
+    return buf;
+}
+
+const char* svc_name(uint32_t id) {
+    switch (id) {
+        case kSvcSetHeapSize: return "SetHeapSize";
+        case kSvcSetMemoryPermission: return "SetMemoryPermission";
+        case kSvcSetMemoryAttribute: return "SetMemoryAttribute";
+        case kSvcMapMemory: return "MapMemory";
+        case kSvcUnmapMemory: return "UnmapMemory";
+        case kSvcQueryMemory: return "QueryMemory";
+        case kSvcExitProcess: return "ExitProcess";
+        case kSvcSleepThread: return "SleepThread";
+        case kSvcGetThreadPriority: return "GetThreadPriority";
+        case kSvcSetThreadPriority: return "SetThreadPriority";
+        case kSvcCloseHandle: return "CloseHandle";
+        case kSvcGetSystemTick: return "GetSystemTick";
+        case kSvcBreak: return "Break";
+        case kSvcOutputDebugString: return "OutputDebugString";
+        case kSvcGetInfo: return "GetInfo";
+        case kSvcMapProcessCodeMemory: return "MapProcessCodeMemory";
+        case kSvcUnmapProcessCodeMemory: return "UnmapProcessCodeMemory";
+        default: return "Unknown";
+    }
+}
+
+}  // namespace
+
+SvcDispatcher::SvcDispatcher(MemorySpace& mem, Console& console)
+    : mem_(mem), console_(console) {}
+
+bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
+    if (trace_) {
+        console_.info("SVC " + hex64(svc_id) + " (" + svc_name(svc_id) + ")");
+    }
+
+    switch (svc_id) {
+        case kSvcSetHeapSize: {
+            uint64_t addr = 0;
+            const uint32_t rc = mem_.set_heap_size(state.x[1], addr);
+            state.x[0] = rc;
+            state.x[1] = addr;
+            return true;
+        }
+        case kSvcSetMemoryPermission: {
+            state.x[0] = mem_.set_memory_permission(state.x[0], state.x[1],
+                                                    static_cast<uint32_t>(state.x[2]));
+            return true;
+        }
+        case kSvcSetMemoryAttribute: {
+            state.x[0] = mem_.set_memory_attribute(state.x[0], state.x[1],
+                                                   static_cast<uint32_t>(state.x[2]),
+                                                   static_cast<uint32_t>(state.x[3]));
+            return true;
+        }
+        case kSvcMapMemory: {
+            state.x[0] = mem_.map_memory(state.x[0], state.x[1], state.x[2]);
+            return true;
+        }
+        case kSvcUnmapMemory: {
+            state.x[0] = mem_.unmap_memory(state.x[0], state.x[1], state.x[2]);
+            return true;
+        }
+        case kSvcQueryMemory: {
+            const uint64_t out_ptr = state.x[0];
+            const uint64_t query_addr = state.x[2];
+            const MemoryInfo info = mem_.query_memory(query_addr);
+            mem_.write(out_ptr, &info, sizeof(info));
+            state.x[0] = kResultSuccess;
+            state.x[1] = 0;  // page_info
+            return true;
+        }
+        case kSvcExitProcess: {
+            console_.info("guest called svcExitProcess");
+            return false;
+        }
+        case kSvcSleepThread: {
+            const int64_t ns = static_cast<int64_t>(state.x[0]);
+            if (ns > 0 && ns < 1000000000LL) {
+                std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+            }
+            return true;
+        }
+        case kSvcGetThreadPriority: {
+            state.x[0] = kResultSuccess;
+            state.x[1] = thread_priority_;
+            return true;
+        }
+        case kSvcSetThreadPriority: {
+            thread_priority_ = static_cast<uint32_t>(state.x[1]);
+            state.x[0] = kResultSuccess;
+            return true;
+        }
+        case kSvcCloseHandle: {
+            state.x[0] = kResultSuccess;
+            return true;
+        }
+        case kSvcGetSystemTick: {
+            ticks_ += 1000;
+            state.x[0] = ticks_;
+            return true;
+        }
+        case kSvcBreak: {
+            console_.error("guest called svcBreak reason=" + hex64(state.x[0]) +
+                           " info1=" + hex64(state.x[1]) + " info2=" + hex64(state.x[2]));
+            return false;
+        }
+        case kSvcOutputDebugString: {
+            const uint64_t str_ptr = state.x[0];
+            const uint64_t len = state.x[1];
+            std::string text;
+            if (len > 0 && len < 65536) {
+                text.resize(static_cast<size_t>(len));
+                if (mem_.read(str_ptr, text.data(), static_cast<size_t>(len))) {
+                    console_.debug_string(text);
+                }
+            }
+            state.x[0] = kResultSuccess;
+            return true;
+        }
+        case kSvcGetInfo: {
+            const uint32_t info_type = static_cast<uint32_t>(state.x[1]);
+            uint64_t value = 0;
+            switch (info_type) {
+                case 2: value = MemorySpace::kAliasBase; break;        // AliasRegionAddress
+                case 3: value = MemorySpace::kAliasSize; break;        // AliasRegionSize
+                case 4: value = MemorySpace::kHeapBase; break;         // HeapRegionAddress
+                case 5: value = MemorySpace::kHeapMaxSize; break;      // HeapRegionSize
+                case 6: value = MemorySpace::kHeapMaxSize; break;      // TotalMemorySize
+                case 7: value = mem_.heap_size(); break;               // UsedMemorySize
+                case 12: value = MemorySpace::kCodeBase; break;        // AslrRegionAddress
+                case 13: value = 0x7FF8000000ULL; break;               // AslrRegionSize
+                case 14: value = MemorySpace::kStackBase; break;       // StackRegionAddress
+                case 15: value = 0x0010000000ULL; break;               // StackRegionSize
+                default: break;
+            }
+            state.x[0] = kResultSuccess;
+            state.x[1] = value;
+            return true;
+        }
+        case kSvcMapProcessCodeMemory: {
+            // x0 = handle, x1 = dst, x2 = src, x3 = size
+            state.x[0] = mem_.map_memory(state.x[1], state.x[2], state.x[3]);
+            return true;
+        }
+        case kSvcUnmapProcessCodeMemory: {
+            state.x[0] = mem_.unmap_memory(state.x[1], state.x[2], state.x[3]);
+            return true;
+        }
+        default: {
+            console_.warn("unimplemented SVC " + hex64(svc_id) + " (" + svc_name(svc_id) + ")");
+            state.x[0] = kResultNotImplemented;
+            return true;
+        }
+    }
+}
+
+}  // namespace cauldron
