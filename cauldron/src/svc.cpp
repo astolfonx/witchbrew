@@ -96,6 +96,10 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
         case kSvcSetHeapSize: {
             uint64_t addr = 0;
             const uint32_t rc = mem_.set_heap_size(state.x[1], addr);
+            if (trace_) {
+                console_.info("SetHeapSize(" + hex64(state.x[1]) + ") -> " + hex64(addr) +
+                              " rc=" + hex64(rc));
+            }
             state.x[0] = rc;
             state.x[1] = addr;
             return true;

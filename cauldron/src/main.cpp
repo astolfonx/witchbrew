@@ -38,12 +38,12 @@ int main(int argc, char** argv) {
     }
 
     if (nro_path.empty()) {
-        std::cout << "cauldron 0.6.4\n";
+        std::cout << "cauldron 0.6.5\n";
         std::cout << "usage: cauldron <witchbrew.nro> [--headless] [--run] [--trace-svc] [--steps N]\n";
         return 2;
     }
 
-    console.info("starting Witchbrew-only Switch runtime (cauldron v0.6.4: MRS fix + NEON/FP + HIPC sm:/NVDRV)");
+    console.info("starting Witchbrew-only Switch runtime (cauldron v0.6.5: MRS fix + NEON/FP + HIPC sm:/NVDRV)");
 
     cauldron::NroImage nro;
     std::string err;
@@ -63,8 +63,9 @@ int main(int argc, char** argv) {
         const cauldron::CpuRunResult res = runtime.run(max_steps);
         char buf[160];
         std::snprintf(buf, sizeof(buf),
-                      "execution stopped: steps=%llu pc=0x%llx opcode=0x%08x (%s)",
+                      "execution stopped: steps=%llu pc=0x%llx fault=0x%llx opcode=0x%08x (%s)",
                       static_cast<unsigned long long>(res.steps),
+                      static_cast<unsigned long long>(runtime.cpu().state().pc),
                       static_cast<unsigned long long>(res.fault_addr),
                       res.opcode,
                       res.message.c_str());
