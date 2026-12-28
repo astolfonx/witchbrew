@@ -1,0 +1,71 @@
+// Does the PulseAudio backend open, get pulled and produce sound? Standalone,
+// because the engine does not open audio on every launch, so a silent client run
+// distinguishes nothing.
+//
+// It plays a quiet 440 Hz tone. `getXRunCount` reads zero on a perfect stream and
+// on one underrunning every cycle; a frame count climbing at the sample rate is
+// the evidence.
+//
+// Build and run by hand; needs a live PulseAudio server (`pipewire-pulse` will
+// do):
+//
+//     clang++ -std=c++20 -O1 -DWITCHBREW_HAVE_PULSE=1 -I native \
+//       native/pulse_backend_probe.cpp native/pulse_backend.cpp -ldl -o /tmp/pulse-probe
+#include "witchbrew_log_probe.h"
+#include "pipewire_backend.h"
+#include <cmath>
+#include <cstdio>
+#include <thread>
+#include <chrono>
+#include <atomic>
+
+static std::atomic<uint64_t> g_frames{0};
+static double g_phase = 0.0;
+
+static bool fill(void* dst, uint32_t frames, void*) {
+    float* out = static_cast<float*>(dst);
+    for (uint32_t i = 0; i < frames; ++i) {
+        // A quiet 440 Hz tone, so "did it play" is answerable by ear as well as
+        // by counter. -30 dBFS: audible, not startling.
+        float s = static_cast<float>(std::sin(g_phase) * 0.03);
+        g_phase += 2.0 * 3.14159265358979 * 440.0 / 48000.0;
+        out[i * 2] = s;
+        out[i * 2 + 1] = s;
+    }
+    g_frames.fetch_add(frames);
+    return true;
+}
+
+int main() {
+    std::printf("pulse_available(): %s\n", witchbrew::audio::pulse_available() ? "yes" : "NO");
+    if (!witchbrew::audio::pulse_available()) return 1;
+    auto stream = witchbrew::audio::make_pulse_stream();
+    if (!stream) { std::printf("make_pulse_stream returned null\n"); return 1; }
+    if (!stream->open(0, false, "Witchbrew (pulse probe)", nullptr, fill, nullptr)) {
+        std::printf("open failed\n");
+        return 1;
+    }
+    stream->set_running(true);
+    std::printf("open ok: %u Hz, %u ch, %u bits, float=%d, burst %u\n",
+                stream->rate_hz(), stream->channels(), stream->sample_bits(),
+                (int)stream->sample_is_float(), stream->burst_frames());
+    for (int i = 0; i < 5; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        std::printf("  t=%.1fs frames=%llu burst=%u silence_cycles=%llu\n",
+                    (i + 1) * 0.4,
+                    (unsigned long long)g_frames.load(), stream->burst_frames(),
+                    (unsigned long long)stream->silence_cycles());
+    }
+    // set_running(false) must silence rather than tear down, and must be safe
+    // to call from anywhere -- the rule the whole file is arranged around.
+    stream->set_running(false);
+    uint64_t before = g_frames.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::printf("after set_running(false): engine frames %llu -> %llu (should not climb), "
+                "silence_cycles %llu (should climb)\n",
+                (unsigned long long)before, (unsigned long long)g_frames.load(),
+                (unsigned long long)stream->silence_cycles());
+    stream->close();
+    std::printf("closed; is_open=%d\n", (int)stream->is_open());
+    return g_frames.load() > 48000 ? 0 : 2;
+}
