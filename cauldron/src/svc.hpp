@@ -20,10 +20,13 @@ public:
     bool dispatch(uint32_t svc_id, CpuState& state);
 
 private:
+    bool handle_ipc(CpuState& state, uint64_t buf_addr);
+
     MemorySpace& mem_;
     Console& console_;
     bool trace_ = false;
     uint32_t thread_priority_ = 0x2C;
+    uint32_t next_handle_ = 0x100;
     uint64_t ticks_ = 0;
 };
 

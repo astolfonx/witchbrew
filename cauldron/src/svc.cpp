@@ -24,11 +24,20 @@ constexpr uint32_t kSvcMapMemory = 0x04;
 constexpr uint32_t kSvcUnmapMemory = 0x05;
 constexpr uint32_t kSvcQueryMemory = 0x06;
 constexpr uint32_t kSvcExitProcess = 0x07;
+constexpr uint32_t kSvcCreateThread = 0x08;
+constexpr uint32_t kSvcStartThread = 0x09;
 constexpr uint32_t kSvcSleepThread = 0x0B;
 constexpr uint32_t kSvcGetThreadPriority = 0x0C;
 constexpr uint32_t kSvcSetThreadPriority = 0x0D;
 constexpr uint32_t kSvcCloseHandle = 0x16;
+constexpr uint32_t kSvcWaitSynchronization = 0x18;
+constexpr uint32_t kSvcArbitrateLock = 0x1A;
+constexpr uint32_t kSvcArbitrateUnlock = 0x1B;
 constexpr uint32_t kSvcGetSystemTick = 0x1E;
+constexpr uint32_t kSvcConnectToNamedPort = 0x1F;
+constexpr uint32_t kSvcSendSyncRequest = 0x21;
+constexpr uint32_t kSvcSendSyncRequestWithUserBuffer = 0x22;
+constexpr uint32_t kSvcGetThreadId = 0x25;
 constexpr uint32_t kSvcBreak = 0x26;
 constexpr uint32_t kSvcOutputDebugString = 0x27;
 constexpr uint32_t kSvcGetInfo = 0x29;
@@ -50,11 +59,20 @@ const char* svc_name(uint32_t id) {
         case kSvcUnmapMemory: return "UnmapMemory";
         case kSvcQueryMemory: return "QueryMemory";
         case kSvcExitProcess: return "ExitProcess";
+        case kSvcCreateThread: return "CreateThread";
+        case kSvcStartThread: return "StartThread";
         case kSvcSleepThread: return "SleepThread";
         case kSvcGetThreadPriority: return "GetThreadPriority";
         case kSvcSetThreadPriority: return "SetThreadPriority";
         case kSvcCloseHandle: return "CloseHandle";
+        case kSvcWaitSynchronization: return "WaitSynchronization";
+        case kSvcArbitrateLock: return "ArbitrateLock";
+        case kSvcArbitrateUnlock: return "ArbitrateUnlock";
         case kSvcGetSystemTick: return "GetSystemTick";
+        case kSvcConnectToNamedPort: return "ConnectToNamedPort";
+        case kSvcSendSyncRequest: return "SendSyncRequest";
+        case kSvcSendSyncRequestWithUserBuffer: return "SendSyncRequestWithUserBuffer";
+        case kSvcGetThreadId: return "GetThreadId";
         case kSvcBreak: return "Break";
         case kSvcOutputDebugString: return "OutputDebugString";
         case kSvcGetInfo: return "GetInfo";
@@ -114,6 +132,15 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
             console_.info("guest called svcExitProcess");
             return false;
         }
+        case kSvcCreateThread: {
+            state.x[0] = kResultSuccess;
+            state.x[1] = next_handle_++;
+            return true;
+        }
+        case kSvcStartThread: {
+            state.x[0] = kResultSuccess;
+            return true;
+        }
         case kSvcSleepThread: {
             const int64_t ns = static_cast<int64_t>(state.x[0]);
             if (ns > 0 && ns < 1000000000LL) {
@@ -135,9 +162,43 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
             state.x[0] = kResultSuccess;
             return true;
         }
+        case kSvcWaitSynchronization: {
+            state.x[0] = kResultSuccess;
+            state.x[1] = 0;
+            return true;
+        }
+        case kSvcArbitrateLock:
+        case kSvcArbitrateUnlock: {
+            state.x[0] = kResultSuccess;
+            return true;
+        }
         case kSvcGetSystemTick: {
             ticks_ += 1000;
             state.x[0] = ticks_;
+            return true;
+        }
+        case kSvcConnectToNamedPort: {
+            std::string port_name;
+            mem_.read_cstr(state.x[1], 32, port_name);
+            const uint32_t handle = next_handle_++;
+            if (trace_) {
+                console_.info("ConnectToNamedPort(\"" + port_name + "\") -> handle " + hex64(handle));
+            }
+            state.x[0] = kResultSuccess;
+            state.x[1] = handle;
+            return true;
+        }
+        case kSvcSendSyncRequest: {
+            state.x[0] = handle_ipc(state, state.tpidrro_el0) ? kResultSuccess : kResultNotImplemented;
+            return true;
+        }
+        case kSvcSendSyncRequestWithUserBuffer: {
+            state.x[0] = handle_ipc(state, state.x[0]) ? kResultSuccess : kResultNotImplemented;
+            return true;
+        }
+        case kSvcGetThreadId: {
+            state.x[0] = kResultSuccess;
+            state.x[1] = 1;
             return true;
         }
         case kSvcBreak: {
@@ -193,6 +254,23 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
             return true;
         }
     }
+}
+
+bool SvcDispatcher::handle_ipc(CpuState& /*state*/, uint64_t buf_addr) {
+    // Non-recursive HIPC stub response: avoids Eden v0.2.1's Service.NVDRV recursion.
+    uint32_t hdr[2] = {0, 0};
+    if (!mem_.read(buf_addr, hdr, sizeof(hdr))) {
+        return true;
+    }
+    const uint32_t req_type = hdr[0] & 0xFFFFu;
+    if (trace_) {
+        console_.info("IPC SendSyncRequest type=" + hex64(req_type) +
+                      " (stubbed OK, no NVDRV recursion)");
+    }
+    // Write a minimal SFCO ("SFCO" = 0x4F434653) success reply header at offset 0x10.
+    const uint32_t sfco_reply[4] = {0x4F434653u, 0x0u, 0x0u, 0x0u};
+    mem_.write(buf_addr + 0x10, sfco_reply, sizeof(sfco_reply));
+    return true;
 }
 
 }  // namespace cauldron
