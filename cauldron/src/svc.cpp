@@ -202,8 +202,15 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
             return true;
         }
         case kSvcBreak: {
+            std::string extra;
+            if (state.x[2] == 4) {
+                uint32_t rc = 0;
+                if (mem_.read(state.x[1], &rc, sizeof(rc))) {
+                    extra = " result=" + hex64(rc);
+                }
+            }
             console_.error("guest called svcBreak reason=" + hex64(state.x[0]) +
-                           " info1=" + hex64(state.x[1]) + " info2=" + hex64(state.x[2]));
+                           " info1=" + hex64(state.x[1]) + " info2=" + hex64(state.x[2]) + extra);
             return false;
         }
         case kSvcOutputDebugString: {
@@ -267,9 +274,38 @@ bool SvcDispatcher::handle_ipc(CpuState& /*state*/, uint64_t buf_addr) {
         console_.info("IPC SendSyncRequest type=" + hex64(req_type) +
                       " (stubbed OK, no NVDRV recursion)");
     }
-    // Write a minimal SFCO ("SFCO" = 0x4F434653) success reply header at offset 0x10.
-    const uint32_t sfco_reply[4] = {0x4F434653u, 0x0u, 0x0u, 0x0u};
-    mem_.write(buf_addr + 0x10, sfco_reply, sizeof(sfco_reply));
+
+    // Build a valid CMIF/HIPC response header + SFCO ("SFCO" = 0x4F434653).
+    // type 4 = Request (e.g. sm:GetService) -> include 1 move handle so libnx gets a valid handle.
+    if (req_type == 4) {
+        const uint32_t svc_handle = next_handle_++;
+        const uint32_t resp[12] = {
+            0x00000000u,          // tag
+            0x80000008u,          // data_words=8, has_special_header=1
+            0x00000002u,          // num_move_handles=1 (bits 4:1)
+            svc_handle,           // moved handle
+            0x00000000u, 0x00000000u,  // padding to 16-byte alignment
+            0x4F434653u,          // "SFCO"
+            0x00000000u,          // version
+            0x00000000u,          // Result = OK
+            0x00000000u,
+            0x00000000u,
+            0x00000000u,
+        };
+        mem_.write(buf_addr, resp, sizeof(resp));
+        return true;
+    }
+
+    const uint32_t resp[8] = {
+        0x00000000u,          // tag
+        0x00000004u,          // data_words=4, no special header
+        0x00000000u, 0x00000000u,  // padding
+        0x4F434653u,          // "SFCO"
+        0x00000000u,          // version
+        0x00000000u,          // Result = OK
+        0x00000000u,
+    };
+    mem_.write(buf_addr, resp, sizeof(resp));
     return true;
 }
 
