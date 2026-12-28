@@ -167,6 +167,7 @@ bool SvcDispatcher::dispatch(uint32_t svc_id, CpuState& state) {
             return true;
         }
         case kSvcCloseHandle: {
+            domain_handles_.erase(static_cast<uint32_t>(state.x[0]));
             state.x[0] = kResultSuccess;
             return true;
         }
@@ -312,9 +313,43 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
         return true;
     }
 
+    const uint32_t handle = static_cast<uint32_t>(state.x[0]);
+    const bool is_domain = domain_handles_.count(handle) > 0;
+
     // Control messages (type 5):
-    //   cmd 0 = ConvertCurrentObjectToDomain -> return object_id = 1
+    //   cmd 0 = ConvertCurrentObjectToDomain -> mark handle as domain and return object_id = 1
     //   cmd 3 = QueryPointerBufferSize       -> return size = 0x4000
+    if (req_type == 5 && cmd_id == 0) {
+        domain_handles_.insert(handle);
+    }
+
+    // Domain Request (type 4 on a domain session): return CmifDomainOutHeader + SFCO + out_object_id.
+    if (req_type == 4 && is_domain) {
+        const uint32_t out_obj_id = next_object_id_++;
+        const uint32_t resp[16] = {
+            0x00000000u,          // tag
+            0x0000000Cu,          // data_words=12, no special header
+            0x00000000u, 0x00000000u,  // padding to 16-byte alignment
+            // CmifDomainOutHeader (16 bytes)
+            0x00000001u,          // num_out_objects = 1
+            0x00000000u,          // padding
+            0x00000000u,
+            0x00000000u,
+            // CmifOutHeader ("SFCO")
+            0x4F434653u,          // "SFCO"
+            0x00000000u,          // version
+            0x00000000u,          // Result = OK
+            0x00000000u,
+            // Out object id array
+            out_obj_id,
+            0x00000000u,
+            0x00000000u,
+            0x00000000u,
+        };
+        mem_.write(buf_addr, resp, sizeof(resp));
+        return true;
+    }
+
     const uint32_t out_word0 = (req_type == 5 && cmd_id == 0) ? 1u
                              : (req_type == 5 && cmd_id == 3) ? 0x4000u
                              : 0u;

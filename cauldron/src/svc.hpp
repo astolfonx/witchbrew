@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_set>
 
 namespace cauldron {
 
@@ -27,7 +28,9 @@ private:
     bool trace_ = false;
     uint32_t thread_priority_ = 0x2C;
     uint32_t next_handle_ = 0x100;
+    uint32_t next_object_id_ = 2;
     uint64_t ticks_ = 0;
+    std::unordered_set<uint32_t> domain_handles_;
 };
 
 }  // namespace cauldron
