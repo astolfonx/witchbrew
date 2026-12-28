@@ -299,7 +299,7 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
         const uint32_t resp[10] = {
             0x00000000u,          // tag
             0x80000008u,          // data_words=8, has_special_header=1
-            0x00000002u,          // num_move_handles=1 (bits 3:1)
+            0x00000020u,          // num_move_handles=1 (bits 8:5)
             svc_handle,           // moved handle (total so far: 16 bytes -> already 16B aligned)
             0x4F434653u,          // "SFCO" at offset 0x10
             0x00000000u,          // version
