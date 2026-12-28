@@ -370,6 +370,53 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
+        // 12b. CCMP / CCMN (register and immediate)
+        if ((insn & 0x1FE00400u) == 0x1A400000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const bool is_sub = (insn >> 30) & 1;  // 0=CCMN (add), 1=CCMP (sub)
+            const bool is_imm = (insn >> 11) & 1;
+            const unsigned rm_or_imm = (insn >> 16) & 0x1F;
+            const unsigned cond = (insn >> 12) & 0xF;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned nzcv = insn & 0xF;
+            if (eval_cond(state_, cond)) {
+                const uint64_t a = get_reg_zr(state_, rn, is64);
+                const uint64_t b = is_imm ? rm_or_imm : get_reg_zr(state_, rm_or_imm, is64);
+                if (is_sub) {
+                    sub_with_flags(state_, a, b, is64, true);
+                } else {
+                    add_with_flags(state_, a, b, is64, true);
+                }
+            } else {
+                set_nzcv(state_, (nzcv >> 3) & 1, (nzcv >> 2) & 1,
+                         (nzcv >> 1) & 1, nzcv & 1);
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 12c. CSEL / CSINC / CSINV / CSNEG
+        if ((insn & 0x1FE00000u) == 0x1A800000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const bool is_sub = (insn >> 30) & 1;
+            const unsigned op2 = (insn >> 10) & 0x3;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned cond = (insn >> 12) & 0xF;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            uint64_t out = 0;
+            if (eval_cond(state_, cond)) {
+                out = get_reg_zr(state_, rn, is64);
+            } else {
+                out = get_reg_zr(state_, rm, is64);
+                if (is_sub) out = ~out;
+                if (op2 == 1) out += 1;
+            }
+            set_reg_zr(state_, rd, out, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
         // 13. MRS / MSR (system registers)
         if ((insn & 0xFFF00000u) == 0xD5300000u) {  // MRS Xt, sysreg
             const unsigned rt = insn & 0x1F;
