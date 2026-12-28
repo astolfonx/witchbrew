@@ -232,7 +232,19 @@ bool MemorySpace::write(uint64_t addr, const void* data, size_t size) {
     if (size == 0) return true;
     MemoryRegion* r = find_region(addr);
     if (!r || addr + size > r->base + r->size) {
-        return false;
+        // Demand-map a page for non-null 39-bit user addresses during bring-up.
+        if (addr >= 0x10000ULL && addr + size <= 0x8000000000ULL) {
+            const uint64_t page_base = addr & ~kPageMask;
+            const uint64_t page_end = align_up(addr + size);
+            std::string err;
+            if (!map_region(page_base, page_end - page_base, MemoryState::Normal, PermRW, err)) {
+                return false;
+            }
+            r = find_region(addr);
+        }
+        if (!r || addr + size > r->base + r->size) {
+            return false;
+        }
     }
     const size_t off = static_cast<size_t>(addr - r->base);
     std::memcpy(r->backing.data() + off, data, size);
