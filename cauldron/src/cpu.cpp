@@ -4,6 +4,10 @@
 
 #include <cstdint>
 
+#if defined(CAULDRON_HAS_UNICORN)
+#include <unicorn/unicorn.h>
+#endif
+
 namespace cauldron {
 
 namespace {
@@ -193,8 +197,138 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
     CpuRunResult res;
 
 #if defined(CAULDRON_HAS_UNICORN)
-    res.reason = CpuStopReason::BackendUnavailable;
-    res.message = "Unicorn backend stub: wire uc_engine hooks in cpu.cpp";
+    uc_engine* uc = nullptr;
+    uc_err uerr = uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &uc);
+    if (uerr != UC_ERR_OK) {
+        res.reason = CpuStopReason::BackendUnavailable;
+        res.message = std::string("uc_open failed: ") + uc_strerror(uerr);
+        return res;
+    }
+
+    auto to_uc_prot = [](uint32_t perm) -> uint32_t {
+        uint32_t p = 0;
+        if (perm & PermR) p |= UC_PROT_READ;
+        if (perm & PermW) p |= UC_PROT_WRITE;
+        if (perm & PermX) p |= UC_PROT_EXEC;
+        return p ? p : UC_PROT_READ;
+    };
+
+    for (auto& r : const_cast<std::vector<MemoryRegion>&>(mem_.regions())) {
+        uerr = uc_mem_map_ptr(uc, r.base, static_cast<size_t>(r.size),
+                              to_uc_prot(r.perm), r.backing.data());
+        if (uerr != UC_ERR_OK) {
+            uc_close(uc);
+            res.reason = CpuStopReason::MemoryFault;
+            res.fault_addr = r.base;
+            res.message = std::string("uc_mem_map_ptr failed: ") + uc_strerror(uerr);
+            return res;
+        }
+    }
+
+    auto sync_to_uc = [&](const CpuState& st) {
+        for (int i = 0; i < 29; ++i) {
+            uc_reg_write(uc, UC_ARM64_REG_X0 + i, &st.x[i]);
+        }
+        uc_reg_write(uc, UC_ARM64_REG_X29, &st.x[29]);
+        uc_reg_write(uc, UC_ARM64_REG_X30, &st.x[30]);
+        uc_reg_write(uc, UC_ARM64_REG_SP, &st.sp);
+        uc_reg_write(uc, UC_ARM64_REG_PC, &st.pc);
+        uc_reg_write(uc, UC_ARM64_REG_TPIDRRO_EL0, &st.tpidrro_el0);
+        uc_reg_write(uc, UC_ARM64_REG_TPIDR_EL0, &st.tpidr_el0);
+    };
+
+    auto sync_from_uc = [&](CpuState& st) {
+        for (int i = 0; i < 29; ++i) {
+            uc_reg_read(uc, UC_ARM64_REG_X0 + i, &st.x[i]);
+        }
+        uc_reg_read(uc, UC_ARM64_REG_X29, &st.x[29]);
+        uc_reg_read(uc, UC_ARM64_REG_X30, &st.x[30]);
+        uc_reg_read(uc, UC_ARM64_REG_SP, &st.sp);
+        uc_reg_read(uc, UC_ARM64_REG_PC, &st.pc);
+        uc_reg_read(uc, UC_ARM64_REG_TPIDRRO_EL0, &st.tpidrro_el0);
+        uc_reg_read(uc, UC_ARM64_REG_TPIDR_EL0, &st.tpidr_el0);
+    };
+
+    struct HookCtx {
+        CpuBackend* self;
+        MemorySpace* mem;
+        bool exited;
+        std::function<void(CpuState&)> sync_from;
+        std::function<void(const CpuState&)> sync_to;
+    } ctx{this, &mem_, false, sync_from_uc, sync_to_uc};
+
+    uc_hook intr_hook = 0;
+    uc_hook_add(uc, &intr_hook, UC_HOOK_INTR,
+                reinterpret_cast<void*>(+[](uc_engine* engine, uint32_t intno, void* user_data) {
+                    auto* c = static_cast<HookCtx*>(user_data);
+                    if (intno != 2) return;  // EXCP_SWI = SVC on ARM64
+                    c->sync_from(c->self->state_);
+                    uint32_t insn = 0;
+                    uint64_t svc_pc = c->self->state_.pc - 4;
+                    c->mem->read(svc_pc, &insn, sizeof(insn));
+                    const uint32_t svc_id = (insn >> 5) & 0xFFFFu;
+                    const uint64_t old_heap = c->mem->heap_size();
+                    if (c->self->on_svc_ && !c->self->on_svc_(svc_id, c->self->state_)) {
+                        c->exited = true;
+                        uc_emu_stop(engine);
+                        return;
+                    }
+                    // If SetHeapSize grew the heap, mirror the new mapping into Unicorn.
+                    if (c->mem->heap_size() != old_heap && c->mem->heap_size() > 0) {
+                        for (auto& r : const_cast<std::vector<MemoryRegion>&>(c->mem->regions())) {
+                            if (r.base == MemorySpace::kHeapBase) {
+                                uc_mem_unmap(engine, r.base, static_cast<size_t>(old_heap));
+                                uc_mem_map_ptr(engine, r.base, static_cast<size_t>(r.size),
+                                               UC_PROT_READ | UC_PROT_WRITE, r.backing.data());
+                                break;
+                            }
+                        }
+                    }
+                    c->sync_to(c->self->state_);
+                }),
+                &ctx, 1, 0);
+
+    uc_hook unmapped_hook = 0;
+    uc_hook_add(uc, &unmapped_hook, UC_HOOK_MEM_WRITE_UNMAPPED,
+                reinterpret_cast<void*>(+[](uc_engine* engine, uc_mem_type /*type*/,
+                                            uint64_t addr, int /*size*/, int64_t /*value*/,
+                                            void* user_data) -> bool {
+                    auto* c = static_cast<HookCtx*>(user_data);
+                    if (addr < 0x10000ULL || addr >= 0x8000000000ULL) return false;
+                    const uint64_t page_base = addr & ~kPageMask;
+                    std::string err;
+                    if (!c->mem->map_region(page_base, kPageSize, MemoryState::Normal, PermRW, err)) {
+                        return false;
+                    }
+                    for (auto& r : const_cast<std::vector<MemoryRegion>&>(c->mem->regions())) {
+                        if (r.base == page_base) {
+                            return uc_mem_map_ptr(engine, r.base, kPageSize,
+                                                  UC_PROT_READ | UC_PROT_WRITE,
+                                                  r.backing.data()) == UC_ERR_OK;
+                        }
+                    }
+                    return false;
+                }),
+                &ctx, 1, 0);
+
+    sync_to_uc(state_);
+    uerr = uc_emu_start(uc, state_.pc, 0, 0, static_cast<size_t>(max_steps));
+    sync_from_uc(state_);
+    uc_close(uc);
+
+    if (ctx.exited) {
+        res.reason = CpuStopReason::Exited;
+        res.message = "guest terminated via SVC";
+    } else if (uerr != UC_ERR_OK) {
+        res.reason = CpuStopReason::MemoryFault;
+        res.fault_addr = state_.pc;
+        res.message = std::string("unicorn stopped: ") + uc_strerror(uerr);
+    } else {
+        res.reason = CpuStopReason::StepLimit;
+        res.steps = max_steps;
+        res.fault_addr = state_.pc;
+        res.message = "reached step limit";
+    }
     return res;
 #else
     for (uint64_t i = 0; i < max_steps; ++i) {
