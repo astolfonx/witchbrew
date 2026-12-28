@@ -905,8 +905,8 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
-        // 15. Load/Store pair (LDP/STP signed offset, pre/post-index)
-        if ((insn & 0x3A000000u) == 0x28000000u) {
+        // 15. Load/Store pair (LDP/STP signed offset, pre/post-index, integer only: V=0)
+        if ((insn & 0x3A000000u) == 0x28000000u && ((insn >> 26) & 1) == 0) {
             const unsigned opc = (insn >> 30) & 0x3;
             const bool is_load = (insn >> 22) & 1;
             const unsigned mode = (insn >> 23) & 0x3;  // 1=post, 2=signed, 3=pre
