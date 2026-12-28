@@ -413,7 +413,7 @@ bool SvcDispatcher::handle_ipc(CpuState& state, uint64_t buf_addr) {
             0x0000000Cu,          // data_words=12, no special header
             0x00000000u, 0x00000000u,  // padding to 16-byte alignment
             // CmifDomainOutHeader (16 bytes)
-            (out_rc == 0) ? 0x00000001u : 0x00000000u,  // num_out_objects
+            has_out_object ? 0x00000001u : 0x00000000u,  // num_out_objects
             0x00000000u,          // padding
             0x00000000u,
             0x00000000u,
