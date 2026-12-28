@@ -374,6 +374,137 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
+        // 11b. ADD / SUB (extended register)
+        if ((insn & 0x1FE00000u) == 0x0B200000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const bool is_sub = (insn >> 30) & 1;
+            const bool set_flags = (insn >> 29) & 1;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned option = (insn >> 13) & 0x7;
+            const unsigned imm3 = (insn >> 10) & 0x7;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_sp(state_, rn, is64);
+            uint64_t b = get_reg_zr(state_, rm, (option & 0x3) == 3);
+            switch (option) {
+                case 0: b &= 0xFFULL; break;                  // UXTB
+                case 1: b &= 0xFFFFULL; break;                // UXTH
+                case 2: b &= 0xFFFFFFFFULL; break;            // UXTW
+                case 3: break;                                // UXTX
+                case 4: b = sext(b & 0xFFULL, 8); break;      // SXTB
+                case 5: b = sext(b & 0xFFFFULL, 16); break;   // SXTH
+                case 6: b = sext(b & 0xFFFFFFFFULL, 32); break; // SXTW
+                case 7: break;                                // SXTX
+            }
+            b <<= imm3;
+            const uint64_t out = is_sub ? sub_with_flags(state_, a, b, is64, set_flags)
+                                        : add_with_flags(state_, a, b, is64, set_flags);
+            if (set_flags) {
+                set_reg_zr(state_, rd, out, is64);
+            } else {
+                set_reg_sp(state_, rd, out, is64);
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 11c. Bitfield: SBFM / BFM / UBFM (covers LSL/LSR/ASR imm, UXTB/UXTH, SXTB/SXTH/SXTW, BFI/BFX)
+        if ((insn & 0x1F800000u) == 0x13000000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const unsigned opc = (insn >> 29) & 0x3;
+            const unsigned immr = (insn >> 16) & 0x3F;
+            const unsigned imms = (insn >> 10) & 0x3F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const unsigned bits = is64 ? 64u : 32u;
+            const uint64_t src = get_reg_zr(state_, rn, is64);
+            const uint64_t dst = (opc == 1) ? get_reg_zr(state_, rd, is64) : 0;
+            const uint64_t r = immr & (bits - 1);
+            const uint64_t s = imms & (bits - 1);
+            uint64_t out = 0;
+            if (s >= r) {
+                const unsigned width = static_cast<unsigned>(s - r + 1);
+                const uint64_t mask = (width == 64) ? ~0ULL : ((1ULL << width) - 1);
+                const uint64_t extracted = (src >> r) & mask;
+                if (opc == 0) {         // SBFM
+                    out = sext(extracted, static_cast<int>(width));
+                } else if (opc == 1) {  // BFM
+                    out = (dst & ~mask) | extracted;
+                } else {                // UBFM
+                    out = extracted;
+                }
+            } else {
+                const unsigned width = static_cast<unsigned>(s + 1);
+                const unsigned lsb = static_cast<unsigned>(bits - r);
+                const uint64_t mask = (width == 64) ? ~0ULL : ((1ULL << width) - 1);
+                const uint64_t inserted = (src & mask) << lsb;
+                if (opc == 0) {         // SBFM
+                    out = sext((src & mask), static_cast<int>(width)) << lsb;
+                } else if (opc == 1) {  // BFM
+                    out = (dst & ~(mask << lsb)) | inserted;
+                } else {                // UBFM (incl. LSL #imm)
+                    out = inserted;
+                }
+            }
+            set_reg_zr(state_, rd, out, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 11d. EXTR / ROR #imm
+        if ((insn & 0x1F800000u) == 0x13800000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned imms = (insn >> 10) & 0x3F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const unsigned bits = is64 ? 64u : 32u;
+            const unsigned lsb = imms & (bits - 1);
+            const uint64_t hi = get_reg_zr(state_, rn, is64);
+            const uint64_t lo = get_reg_zr(state_, rm, is64);
+            const uint64_t out = (lsb == 0) ? lo : ((lo >> lsb) | (hi << (bits - lsb)));
+            set_reg_zr(state_, rd, out, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 11e. Data-processing (2 source): UDIV / SDIV / LSLV / LSRV / ASRV / RORV
+        if ((insn & 0x5FE00000u) == 0x1AC00000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const unsigned opcode = (insn >> 10) & 0x3F;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_zr(state_, rn, is64);
+            const uint64_t b = get_reg_zr(state_, rm, is64);
+            uint64_t out = 0;
+            switch (opcode) {
+                case 0x02: out = (b == 0) ? 0 : (a / b); break;  // UDIV
+                case 0x03: {                                      // SDIV
+                    if (b == 0) {
+                        out = 0;
+                    } else if (is64) {
+                        const int64_t sa = static_cast<int64_t>(a);
+                        const int64_t sb = static_cast<int64_t>(b);
+                        out = (sa == INT64_MIN && sb == -1) ? uint64_t(INT64_MIN) : uint64_t(sa / sb);
+                    } else {
+                        const int32_t sa = static_cast<int32_t>(a);
+                        const int32_t sb = static_cast<int32_t>(b);
+                        out = (sa == INT32_MIN && sb == -1) ? uint32_t(INT32_MIN) : uint32_t(sa / sb);
+                    }
+                    break;
+                }
+                case 0x08: out = shift_val(a, 0, static_cast<unsigned>(b & (is64 ? 63 : 31)), is64); break;  // LSLV
+                case 0x09: out = shift_val(a, 1, static_cast<unsigned>(b & (is64 ? 63 : 31)), is64); break;  // LSRV
+                case 0x0A: out = shift_val(a, 2, static_cast<unsigned>(b & (is64 ? 63 : 31)), is64); break;  // ASRV
+                case 0x0B: out = shift_val(a, 3, static_cast<unsigned>(b & (is64 ? 63 : 31)), is64); break;  // RORV
+                default: break;
+            }
+            set_reg_zr(state_, rd, out, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
         // 12. Logical (shifted register): AND / ORR / EOR / ANDS (incl. MOV Rd, Rm)
         if ((insn & 0x1F000000u) == 0x0A000000u) {
             const bool is64 = (insn >> 31) & 1;
@@ -642,6 +773,110 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                     val = sext(val, static_cast<int>(bytes * 8));
                 }
                 set_reg_zr(state_, rt, val, (opc == 2) || (size_pow == 3));
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 14d. Load/Store register (register offset, e.g. LDR X0, [X1, X2, LSL #3])
+        if ((insn & 0x3B200C00u) == 0x38200800u) {
+            const unsigned size_pow = (insn >> 30) & 0x3;
+            const unsigned bytes = 1u << size_pow;
+            const unsigned opc = (insn >> 22) & 0x3;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned option = (insn >> 13) & 0x7;
+            const bool shift_s = (insn >> 12) & 1;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            uint64_t off = get_reg_zr(state_, rm, (option & 0x3) == 3);
+            if (option == 2) off &= 0xFFFFFFFFULL;
+            else if (option == 6) off = sext(off & 0xFFFFFFFFULL, 32);
+            if (shift_s) off <<= size_pow;
+            const uint64_t addr = get_reg_sp(state_, rn, true) + off;
+            if (opc == 0) {
+                if (!write_sized(mem_, addr, bytes, get_reg_zr(state_, rt, size_pow == 3))) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "store reg-offset fault";
+                    return res;
+                }
+            } else {
+                uint64_t val = 0;
+                if (!read_sized(mem_, addr, bytes, val)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "load reg-offset fault";
+                    return res;
+                }
+                if (opc == 2 || opc == 3) {
+                    val = sext(val, static_cast<int>(bytes * 8));
+                }
+                set_reg_zr(state_, rt, val, (opc == 2) || (size_pow == 3));
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 14e. Load register (literal, PC-relative): LDR Wt/Xt/LDRSW, PRFM
+        if ((insn & 0x3B000000u) == 0x18000000u) {
+            const unsigned opc = (insn >> 30) & 0x3;
+            const int64_t imm = static_cast<int64_t>(sext((insn >> 5) & 0x7FFFFu, 19)) << 2;
+            const unsigned rt = insn & 0x1F;
+            if (opc != 3) {  // 3 = PRFM (no-op)
+                const unsigned bytes = (opc == 0) ? 4u : ((opc == 1) ? 8u : 4u);
+                uint64_t val = 0;
+                if (!read_sized(mem_, pc + imm, bytes, val)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = pc + imm;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "LDR literal fault";
+                    return res;
+                }
+                if (opc == 2) val = sext(val, 32);
+                set_reg_zr(state_, rt, val, opc != 0);
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 14f. Load/Store exclusive & acquire/release (single-thread model)
+        if ((insn & 0x3F000000u) == 0x08000000u) {
+            const unsigned size_pow = (insn >> 30) & 0x3;
+            const unsigned bytes = 1u << size_pow;
+            const bool is_load = (insn >> 22) & 1;
+            const unsigned rs = (insn >> 16) & 0x1F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t addr = get_reg_sp(state_, rn, true);
+            if (is_load) {
+                uint64_t val = 0;
+                if (!read_sized(mem_, addr, bytes, val)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "LDXR/LDAR fault";
+                    return res;
+                }
+                set_reg_zr(state_, rt, val, size_pow == 3);
+            } else {
+                if (!write_sized(mem_, addr, bytes, get_reg_zr(state_, rt, size_pow == 3))) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "STXR/STLR fault";
+                    return res;
+                }
+                // Status = 0 (success) for STXR/STLXR
+                if (((insn >> 23) & 1) == 0) {
+                    set_reg_zr(state_, rs, 0, false);
+                }
             }
             state_.pc = next_pc;
             continue;
