@@ -115,6 +115,39 @@ inline uint64_t sub_with_flags(CpuState& st, uint64_t a, uint64_t b, bool is64, 
     return res;
 }
 
+inline uint64_t ror_bits(uint64_t val, unsigned rot, unsigned width) {
+    if (width == 0) return val;
+    rot %= width;
+    if (rot == 0) return val;
+    const uint64_t mask = (width == 64) ? ~0ULL : ((1ULL << width) - 1);
+    val &= mask;
+    return ((val >> rot) | (val << (width - rot))) & mask;
+}
+
+inline uint64_t decode_bitmask_imm(bool is64, unsigned nbit, unsigned immr, unsigned imms) {
+    const unsigned bits = is64 ? 64u : 32u;
+    const uint64_t combined = (uint64_t(nbit) << 6) | (~imms & 0x3Fu);
+    int len = -1;
+    for (int i = 6; i >= 0; --i) {
+        if ((combined >> i) & 1) {
+            len = i;
+            break;
+        }
+    }
+    if (len < 1) return 0;
+    const unsigned esize = 1u << len;
+    const unsigned levels = esize - 1u;
+    const unsigned s = imms & levels;
+    const unsigned r = immr & levels;
+    uint64_t welem = (s + 1 >= 64) ? ~0ULL : ((1ULL << (s + 1)) - 1);
+    welem = ror_bits(welem, r, esize);
+    uint64_t result = 0;
+    for (unsigned shift = 0; shift < bits; shift += esize) {
+        result |= welem << shift;
+    }
+    return is64 ? result : (result & 0xFFFFFFFFULL);
+}
+
 inline uint64_t shift_val(uint64_t val, unsigned shift_type, unsigned amount, bool is64) {
     const unsigned bits = is64 ? 64u : 32u;
     if (!is64) val &= 0xFFFFFFFFULL;
@@ -366,6 +399,36 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                     break;
             }
             set_reg_zr(state_, rd, out, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 12a. Logical (immediate): AND / ORR / EOR / ANDS (incl. MOV Rd, #bitmask)
+        if ((insn & 0x1F800000u) == 0x12000000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const unsigned opc = (insn >> 29) & 0x3;
+            const unsigned nbit = (insn >> 22) & 1;
+            const unsigned immr = (insn >> 16) & 0x3F;
+            const unsigned imms = (insn >> 10) & 0x3F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_zr(state_, rn, is64);
+            const uint64_t b = decode_bitmask_imm(is64, nbit, immr, imms);
+            uint64_t out = 0;
+            switch (opc) {
+                case 0: out = a & b; break;
+                case 1: out = a | b; break;
+                case 2: out = a ^ b; break;
+                case 3:
+                    out = a & b;
+                    set_nzcv(state_, ((out >> (is64 ? 63 : 31)) & 1) != 0, out == 0, false, false);
+                    break;
+            }
+            if (opc == 3) {
+                set_reg_zr(state_, rd, out, is64);
+            } else {
+                set_reg_sp(state_, rd, out, is64);
+            }
             state_.pc = next_pc;
             continue;
         }
