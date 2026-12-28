@@ -273,6 +273,23 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                         uc_emu_stop(engine);
                         return;
                     }
+                    // MapSharedMemory creates a new region after Unicorn started.
+                    // Mirror that region immediately; otherwise the next guest
+                    // access to the HID shared buffer faults in Unicorn.
+                    if (svc_id == 0x13) {
+                        const uint64_t map_addr = c->self->state_.x[1];
+                        const uint64_t map_size = c->self->state_.x[2];
+                        for (auto& r : const_cast<std::vector<MemoryRegion>&>(c->mem->regions())) {
+                            if (r.base == map_addr && r.size == map_size) {
+                                uint32_t prot = UC_PROT_READ;
+                                if (r.perm & PermW) prot |= UC_PROT_WRITE;
+                                if (r.perm & PermX) prot |= UC_PROT_EXEC;
+                                uc_mem_map_ptr(engine, r.base, static_cast<size_t>(r.size),
+                                               prot, r.backing.data());
+                                break;
+                            }
+                        }
+                    }
                     // If SetHeapSize grew the heap, mirror the new mapping into Unicorn.
                     if (c->mem->heap_size() != old_heap && c->mem->heap_size() > 0) {
                         for (auto& r : const_cast<std::vector<MemoryRegion>&>(c->mem->regions())) {

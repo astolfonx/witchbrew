@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace cauldron {
@@ -31,6 +33,9 @@ private:
     uint32_t next_object_id_ = 2;
     uint64_t ticks_ = 0;
     std::unordered_set<uint32_t> domain_handles_;
+    std::unordered_map<uint32_t, std::string> service_names_;
+    std::unordered_map<uint32_t, std::string> session_roles_;
+    std::unordered_set<uint32_t> shared_memory_handles_;
 };
 
 }  // namespace cauldron
