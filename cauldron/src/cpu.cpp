@@ -687,8 +687,8 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             continue;
         }
 
-        // 14. Load/Store register (unsigned immediate, pre/post-index)
-        if ((insn & 0x3B000000u) == 0x39000000u) {  // unsigned offset
+        // 14. Load/Store register (unsigned immediate, integer only: V=0)
+        if ((insn & 0x3B000000u) == 0x39000000u && ((insn >> 26) & 1) == 0) {  // unsigned offset
             const unsigned size_pow = (insn >> 30) & 0x3;
             const unsigned bytes = 1u << size_pow;
             const unsigned opc = (insn >> 22) & 0x3;
@@ -965,6 +965,40 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
             }
             state_.v[rd][0] = val;
             state_.v[rd][1] = ((insn >> 30) & 1) ? val : 0;
+            state_.pc = next_pc;
+            continue;
+        }
+        // STR/LDR Dt (64-bit FP unsigned offset) and St (32-bit FP unsigned offset)
+        if ((insn & 0xFF800000u) == 0xFD000000u || (insn & 0xFF800000u) == 0xBD000000u) {
+            const bool is64 = (insn >> 30) & 1;
+            const unsigned bytes = is64 ? 8u : 4u;
+            const bool is_load = (insn >> 22) & 1;
+            const uint64_t imm12 = (insn >> 10) & 0xFFF;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t addr = get_reg_sp(state_, rn, true) + (imm12 << (is64 ? 3 : 2));
+            if (is_load) {
+                uint64_t val = 0;
+                if (!read_sized(mem_, addr, bytes, val)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "LDR FP fault";
+                    return res;
+                }
+                state_.v[rt][0] = val;
+                state_.v[rt][1] = 0;
+            } else {
+                if (!write_sized(mem_, addr, bytes, state_.v[rt][0])) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "STR FP fault";
+                    return res;
+                }
+            }
             state_.pc = next_pc;
             continue;
         }
