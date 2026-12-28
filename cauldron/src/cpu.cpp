@@ -2,7 +2,149 @@
 
 #include "memory.hpp"
 
+#include <cstdint>
+
 namespace cauldron {
+
+namespace {
+
+inline uint64_t sext(uint64_t value, int bits) {
+    const uint64_t sign_bit = 1ULL << (bits - 1);
+    return (value ^ sign_bit) - sign_bit;
+}
+
+inline uint64_t get_reg_zr(const CpuState& st, unsigned r, bool is64) {
+    if (r == 31) return 0;
+    return is64 ? st.x[r] : (st.x[r] & 0xFFFFFFFFULL);
+}
+
+inline uint64_t get_reg_sp(const CpuState& st, unsigned r, bool is64) {
+    const uint64_t v = (r == 31) ? st.sp : st.x[r];
+    return is64 ? v : (v & 0xFFFFFFFFULL);
+}
+
+inline void set_reg_zr(CpuState& st, unsigned r, uint64_t v, bool is64) {
+    if (r == 31) return;
+    st.x[r] = is64 ? v : (v & 0xFFFFFFFFULL);
+}
+
+inline void set_reg_sp(CpuState& st, unsigned r, uint64_t v, bool is64) {
+    const uint64_t val = is64 ? v : (v & 0xFFFFFFFFULL);
+    if (r == 31) {
+        st.sp = val;
+    } else {
+        st.x[r] = val;
+    }
+}
+
+inline void set_nzcv(CpuState& st, bool n, bool z, bool c, bool v) {
+    st.pstate = (st.pstate & ~(0xFULL << 28)) |
+                (uint64_t(n) << 31) |
+                (uint64_t(z) << 30) |
+                (uint64_t(c) << 29) |
+                (uint64_t(v) << 28);
+}
+
+inline bool eval_cond(const CpuState& st, unsigned cond) {
+    const bool n = (st.pstate >> 31) & 1;
+    const bool z = (st.pstate >> 30) & 1;
+    const bool c = (st.pstate >> 29) & 1;
+    const bool v = (st.pstate >> 28) & 1;
+    bool res = false;
+    switch (cond >> 1) {
+        case 0: res = z; break;                   // EQ / NE
+        case 1: res = c; break;                   // CS / CC
+        case 2: res = n; break;                   // MI / PL
+        case 3: res = v; break;                   // VS / VC
+        case 4: res = c && !z; break;             // HI / LS
+        case 5: res = (n == v); break;            // GE / LT
+        case 6: res = (n == v) && !z; break;      // GT / LE
+        case 7: res = true; break;                // AL / NV
+    }
+    return ((cond & 1) && (cond != 0xF)) ? !res : res;
+}
+
+inline uint64_t add_with_flags(CpuState& st, uint64_t a, uint64_t b, bool is64, bool set_flags) {
+    if (is64) {
+        const uint64_t res = a + b;
+        if (set_flags) {
+            const bool n = (res >> 63) & 1;
+            const bool z = (res == 0);
+            const bool c = (res < a);
+            const bool v = (~(a ^ b) & (a ^ res)) >> 63;
+            set_nzcv(st, n, z, c, v);
+        }
+        return res;
+    }
+    const uint32_t a32 = static_cast<uint32_t>(a);
+    const uint32_t b32 = static_cast<uint32_t>(b);
+    const uint64_t sum = uint64_t(a32) + uint64_t(b32);
+    const uint32_t res = static_cast<uint32_t>(sum);
+    if (set_flags) {
+        const bool n = (res >> 31) & 1;
+        const bool z = (res == 0);
+        const bool c = (sum >> 32) & 1;
+        const bool v = (~(a32 ^ b32) & (a32 ^ res)) >> 31;
+        set_nzcv(st, n, z, c, v);
+    }
+    return res;
+}
+
+inline uint64_t sub_with_flags(CpuState& st, uint64_t a, uint64_t b, bool is64, bool set_flags) {
+    if (is64) {
+        const uint64_t res = a - b;
+        if (set_flags) {
+            const bool n = (res >> 63) & 1;
+            const bool z = (res == 0);
+            const bool c = (a >= b);
+            const bool v = ((a ^ b) & (a ^ res)) >> 63;
+            set_nzcv(st, n, z, c, v);
+        }
+        return res;
+    }
+    const uint32_t a32 = static_cast<uint32_t>(a);
+    const uint32_t b32 = static_cast<uint32_t>(b);
+    const uint32_t res = a32 - b32;
+    if (set_flags) {
+        const bool n = (res >> 31) & 1;
+        const bool z = (res == 0);
+        const bool c = (a32 >= b32);
+        const bool v = ((a32 ^ b32) & (a32 ^ res)) >> 31;
+        set_nzcv(st, n, z, c, v);
+    }
+    return res;
+}
+
+inline uint64_t shift_val(uint64_t val, unsigned shift_type, unsigned amount, bool is64) {
+    const unsigned bits = is64 ? 64u : 32u;
+    if (!is64) val &= 0xFFFFFFFFULL;
+    if (amount >= bits) {
+        if (shift_type == 2) return ((val >> (bits - 1)) & 1) ? (is64 ? ~0ULL : 0xFFFFFFFFULL) : 0;
+        return 0;
+    }
+    switch (shift_type) {
+        case 0: return is64 ? (val << amount) : ((val << amount) & 0xFFFFFFFFULL);  // LSL
+        case 1: return val >> amount;                                                // LSR
+        case 2:                                                                      // ASR
+            if (is64) return static_cast<uint64_t>(static_cast<int64_t>(val) >> amount);
+            return static_cast<uint32_t>(static_cast<int32_t>(val) >> amount);
+        default:                                                                     // ROR
+            if (amount == 0) return val;
+            if (is64) return (val >> amount) | (val << (64 - amount));
+            return ((val >> amount) | (val << (32 - amount))) & 0xFFFFFFFFULL;
+    }
+}
+
+bool read_sized(MemorySpace& mem, uint64_t addr, unsigned size, uint64_t& out) {
+    out = 0;
+    return mem.read(addr, &out, size);
+}
+
+bool write_sized(MemorySpace& mem, uint64_t addr, unsigned size, uint64_t val) {
+    return mem.write(addr, &val, size);
+}
+
+}  // namespace
 
 CpuBackend::CpuBackend(MemorySpace& mem) : mem_(mem) {}
 
@@ -10,7 +152,7 @@ const char* CpuBackend::name() const {
 #if defined(CAULDRON_HAS_UNICORN)
     return "unicorn-aarch64";
 #else
-    return "stub-aarch64";
+    return "aarch64-interp";
 #endif
 }
 
@@ -18,33 +160,35 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
     CpuRunResult res;
 
 #if defined(CAULDRON_HAS_UNICORN)
-    // Future integration point: map MemorySpace regions into uc_engine,
-    // install UC_HOOK_INTR for SVC dispatch, and call uc_emu_start.
     res.reason = CpuStopReason::BackendUnavailable;
     res.message = "Unicorn backend stub: wire uc_engine hooks in cpu.cpp";
     return res;
 #else
-    // Minimal AArch64 decoder for runtime bring-up without external JIT deps.
-    // Recognizes:
-    //   - NOP        (0xD503201F)
-    //   - SVC #imm16 (0xD4000001 | (imm16 << 5))
-    //   - BRK #imm16 (0xD4200000 | (imm16 << 5))
-    //   - RET        (0xD65F03C0)
-    //   - HLT #imm16 (0xD4400000 | (imm16 << 5))
     for (uint64_t i = 0; i < max_steps; ++i) {
+        const uint64_t pc = state_.pc;
         uint32_t insn = 0;
-        if (!mem_.read(state_.pc, &insn, sizeof(insn))) {
+        if (!mem_.read(pc, &insn, sizeof(insn))) {
             res.reason = CpuStopReason::MemoryFault;
-            res.fault_addr = state_.pc;
+            res.fault_addr = pc;
             res.steps = i;
             res.message = "instruction fetch failed";
             return res;
         }
 
-        const uint64_t next_pc = state_.pc + 4;
-        if (insn == 0xD503201Fu) {
+        const uint64_t next_pc = pc + 4;
+        state_.cntpct_el0 += 1;
+
+        // 1. HINT / NOP / barriers
+        if ((insn & 0xFFFFF01Fu) == 0xD503201Fu ||   // HINT (incl. NOP, YIELD, WFE, WFI, SEV)
+            (insn & 0xFFFFF0FFu) == 0xD503309Fu ||   // DSB
+            (insn & 0xFFFFF0FFu) == 0xD50330BFu ||   // DMB
+            (insn & 0xFFFFF0FFu) == 0xD50330DFu) {   // ISB
             state_.pc = next_pc;
-        } else if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
+            continue;
+        }
+
+        // 2. SVC / BRK / HLT
+        if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
             const uint32_t svc_id = (insn >> 5) & 0xFFFFu;
             state_.pc = next_pc;
             if (on_svc_ && !on_svc_(svc_id, state_)) {
@@ -53,33 +197,296 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                 res.message = "guest terminated via SVC";
                 return res;
             }
-        } else if (insn == 0xD65F03C0u) {
-            state_.pc = state_.x[30];
-            if (state_.pc == 0) {
+            continue;
+        }
+        if ((insn & 0xFFE0001Fu) == 0xD4200000u || (insn & 0xFFE0001Fu) == 0xD4400000u) {
+            res.reason = CpuStopReason::Exited;
+            res.steps = i + 1;
+            res.fault_addr = pc;
+            res.opcode = insn;
+            res.message = "guest executed BRK/HLT";
+            return res;
+        }
+
+        // 3. Unconditional branch (B / BL)
+        if ((insn & 0x7C000000u) == 0x14000000u) {
+            const bool link = (insn >> 31) & 1;
+            const int64_t offset = static_cast<int64_t>(sext(insn & 0x03FFFFFFu, 26)) << 2;
+            if (link) state_.x[30] = next_pc;
+            state_.pc = pc + offset;
+            continue;
+        }
+
+        // 4. Branch register (BR / BLR / RET)
+        if ((insn & 0xFEFFF800u) == 0xD61F0000u || (insn & 0xFEFFF800u) == 0xD65F0000u) {
+            const unsigned op = (insn >> 21) & 0x3;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const uint64_t target = get_reg_zr(state_, rn, true);
+            if (op == 1) state_.x[30] = next_pc;  // BLR
+            if (op == 2 && target == 0) {         // RET with LR=0
                 res.reason = CpuStopReason::Exited;
                 res.steps = i + 1;
                 res.message = "returned from entry point";
                 return res;
             }
-        } else if ((insn & 0xFFE0001Fu) == 0xD4200000u || (insn & 0xFFE0001Fu) == 0xD4400000u) {
-            res.reason = CpuStopReason::Exited;
-            res.steps = i + 1;
-            res.opcode = insn;
-            res.message = "guest executed BRK/HLT";
-            return res;
-        } else {
-            res.reason = CpuStopReason::UnimplementedInstruction;
-            res.steps = i;
-            res.fault_addr = state_.pc;
-            res.opcode = insn;
-            res.message = "stub-aarch64 backend does not execute this instruction yet; "
-                          "build with Unicorn or Dynarmic for full AArch64 execution";
-            return res;
+            state_.pc = target;
+            continue;
         }
+
+        // 5. Conditional branch (B.cond)
+        if ((insn & 0xFF000010u) == 0x54000000u) {
+            const int64_t offset = static_cast<int64_t>(sext((insn >> 5) & 0x7FFFFu, 19)) << 2;
+            const unsigned cond = insn & 0xF;
+            state_.pc = eval_cond(state_, cond) ? (pc + offset) : next_pc;
+            continue;
+        }
+
+        // 6. CBZ / CBNZ
+        if ((insn & 0x7E000000u) == 0x34000000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const bool nz = (insn >> 24) & 1;
+            const int64_t offset = static_cast<int64_t>(sext((insn >> 5) & 0x7FFFFu, 19)) << 2;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t val = get_reg_zr(state_, rt, is64);
+            const bool taken = nz ? (val != 0) : (val == 0);
+            state_.pc = taken ? (pc + offset) : next_pc;
+            continue;
+        }
+
+        // 7. TBZ / TBNZ
+        if ((insn & 0x7E000000u) == 0x36000000u) {
+            const bool nz = (insn >> 24) & 1;
+            const unsigned bit = (((insn >> 31) & 1) << 5) | ((insn >> 19) & 0x1F);
+            const int64_t offset = static_cast<int64_t>(sext((insn >> 5) & 0x3FFFu, 14)) << 2;
+            const unsigned rt = insn & 0x1F;
+            const bool bit_set = ((get_reg_zr(state_, rt, true) >> bit) & 1) != 0;
+            const bool taken = nz ? bit_set : !bit_set;
+            state_.pc = taken ? (pc + offset) : next_pc;
+            continue;
+        }
+
+        // 8. ADR / ADRP
+        if ((insn & 0x1F000000u) == 0x10000000u) {
+            const bool page = (insn >> 31) & 1;
+            const uint64_t immlo = (insn >> 29) & 0x3;
+            const uint64_t immhi = (insn >> 5) & 0x7FFFF;
+            const int64_t imm = static_cast<int64_t>(sext((immhi << 2) | immlo, 21));
+            const unsigned rd = insn & 0x1F;
+            const uint64_t val = page ? ((pc & ~0xFFFULL) + (imm << 12)) : (pc + imm);
+            set_reg_zr(state_, rd, val, true);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 9. MOVZ / MOVN / MOVK
+        if ((insn & 0x1F800000u) == 0x12800000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const unsigned opc = (insn >> 29) & 0x3;
+            const unsigned hw = (insn >> 21) & 0x3;
+            const uint64_t imm16 = (insn >> 5) & 0xFFFF;
+            const unsigned rd = insn & 0x1F;
+            const unsigned shift = hw * 16;
+            uint64_t val = 0;
+            if (opc == 0) {         // MOVN
+                val = ~(imm16 << shift);
+            } else if (opc == 2) {  // MOVZ
+                val = imm16 << shift;
+            } else if (opc == 3) {  // MOVK
+                const uint64_t mask = 0xFFFFULL << shift;
+                val = (get_reg_zr(state_, rd, is64) & ~mask) | (imm16 << shift);
+            }
+            set_reg_zr(state_, rd, val, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 10. ADD / SUB (immediate)
+        if ((insn & 0x1F000000u) == 0x11000000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const bool is_sub = (insn >> 30) & 1;
+            const bool set_flags = (insn >> 29) & 1;
+            const bool sh = (insn >> 22) & 1;
+            const uint64_t imm12 = (insn >> 10) & 0xFFF;
+            const uint64_t imm = sh ? (imm12 << 12) : imm12;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_sp(state_, rn, is64);
+            const uint64_t out = is_sub ? sub_with_flags(state_, a, imm, is64, set_flags)
+                                        : add_with_flags(state_, a, imm, is64, set_flags);
+            if (set_flags) {
+                set_reg_zr(state_, rd, out, is64);
+            } else {
+                set_reg_sp(state_, rd, out, is64);
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 11. ADD / SUB (shifted register)
+        if ((insn & 0x1F200000u) == 0x0B000000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const bool is_sub = (insn >> 30) & 1;
+            const bool set_flags = (insn >> 29) & 1;
+            const unsigned shift_type = (insn >> 22) & 0x3;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned imm6 = (insn >> 10) & 0x3F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_zr(state_, rn, is64);
+            const uint64_t b = shift_val(get_reg_zr(state_, rm, is64), shift_type, imm6, is64);
+            const uint64_t out = is_sub ? sub_with_flags(state_, a, b, is64, set_flags)
+                                        : add_with_flags(state_, a, b, is64, set_flags);
+            set_reg_zr(state_, rd, out, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 12. Logical (shifted register): AND / ORR / EOR / ANDS (incl. MOV Rd, Rm)
+        if ((insn & 0x1F000000u) == 0x0A000000u) {
+            const bool is64 = (insn >> 31) & 1;
+            const unsigned opc = (insn >> 29) & 0x3;
+            const unsigned shift_type = (insn >> 22) & 0x3;
+            const bool nbit = (insn >> 21) & 1;
+            const unsigned rm = (insn >> 16) & 0x1F;
+            const unsigned imm6 = (insn >> 10) & 0x3F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rd = insn & 0x1F;
+            const uint64_t a = get_reg_zr(state_, rn, is64);
+            uint64_t b = shift_val(get_reg_zr(state_, rm, is64), shift_type, imm6, is64);
+            if (nbit) b = ~b;
+            if (!is64) b &= 0xFFFFFFFFULL;
+            uint64_t out = 0;
+            switch (opc) {
+                case 0: out = a & b; break;
+                case 1: out = a | b; break;
+                case 2: out = a ^ b; break;
+                case 3:
+                    out = a & b;
+                    set_nzcv(state_, ((out >> (is64 ? 63 : 31)) & 1) != 0, out == 0, false, false);
+                    break;
+            }
+            set_reg_zr(state_, rd, out, is64);
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 13. MRS / MSR (system registers)
+        if ((insn & 0xFFF00000u) == 0xD5300000u) {  // MRS Xt, sysreg
+            const unsigned rt = insn & 0x1F;
+            const uint32_t sysreg = (insn >> 5) & 0xFFFFu;
+            uint64_t val = 0;
+            switch (sysreg) {
+                case 0xDF02: val = state_.tpidr_el0; break;    // TPIDR_EL0
+                case 0xDF03: val = state_.tpidrro_el0; break;  // TPIDRRO_EL0
+                case 0xDF80: val = state_.cntfrq_el0; break;   // CNTFRQ_EL0
+                case 0xDF81: val = state_.cntpct_el0; break;   // CNTPCT_EL0
+                default: val = 0; break;  // Safe fallback (avoids Eden v0.2.1 MRS unreachable)
+            }
+            set_reg_zr(state_, rt, val, true);
+            state_.pc = next_pc;
+            continue;
+        }
+        if ((insn & 0xFFF00000u) == 0xD5100000u) {  // MSR sysreg, Xt
+            const unsigned rt = insn & 0x1F;
+            const uint32_t sysreg = (insn >> 5) & 0xFFFFu;
+            if (sysreg == 0xDF02) {  // TPIDR_EL0
+                state_.tpidr_el0 = get_reg_zr(state_, rt, true);
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 14. Load/Store register (unsigned immediate, pre/post-index)
+        if ((insn & 0x3B000000u) == 0x39000000u) {  // unsigned offset
+            const unsigned size_pow = (insn >> 30) & 0x3;
+            const unsigned bytes = 1u << size_pow;
+            const unsigned opc = (insn >> 22) & 0x3;
+            const uint64_t imm12 = (insn >> 10) & 0xFFF;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t addr = get_reg_sp(state_, rn, true) + (imm12 << size_pow);
+            if (opc == 0) {  // STR
+                if (!write_sized(mem_, addr, bytes, get_reg_zr(state_, rt, size_pow == 3))) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "store fault";
+                    return res;
+                }
+            } else {  // LDR / LDRS*
+                uint64_t val = 0;
+                if (!read_sized(mem_, addr, bytes, val)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "load fault";
+                    return res;
+                }
+                if (opc == 2 || opc == 3) {
+                    val = sext(val, static_cast<int>(bytes * 8));
+                }
+                set_reg_zr(state_, rt, val, (opc == 2) || (size_pow == 3));
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        // 15. Load/Store pair (LDP/STP signed offset, pre/post-index)
+        if ((insn & 0x3A000000u) == 0x28000000u) {
+            const unsigned opc = (insn >> 30) & 0x3;
+            const bool is_load = (insn >> 22) & 1;
+            const unsigned mode = (insn >> 23) & 0x3;  // 1=post, 2=signed, 3=pre
+            const bool is64 = (opc == 2);
+            const unsigned bytes = is64 ? 8u : 4u;
+            const int64_t imm = static_cast<int64_t>(sext((insn >> 15) & 0x7Fu, 7)) * bytes;
+            const unsigned rt2 = (insn >> 10) & 0x1F;
+            const unsigned rn = (insn >> 5) & 0x1F;
+            const unsigned rt = insn & 0x1F;
+            const uint64_t base = get_reg_sp(state_, rn, true);
+            const uint64_t addr = (mode == 1) ? base : (base + imm);
+            if (is_load) {
+                uint64_t v1 = 0, v2 = 0;
+                if (!read_sized(mem_, addr, bytes, v1) || !read_sized(mem_, addr + bytes, bytes, v2)) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "LDP fault";
+                    return res;
+                }
+                set_reg_zr(state_, rt, v1, is64);
+                set_reg_zr(state_, rt2, v2, is64);
+            } else {
+                if (!write_sized(mem_, addr, bytes, get_reg_zr(state_, rt, is64)) ||
+                    !write_sized(mem_, addr + bytes, bytes, get_reg_zr(state_, rt2, is64))) {
+                    res.reason = CpuStopReason::MemoryFault;
+                    res.fault_addr = addr;
+                    res.steps = i;
+                    res.opcode = insn;
+                    res.message = "STP fault";
+                    return res;
+                }
+            }
+            if (mode == 1 || mode == 3) {
+                set_reg_sp(state_, rn, base + imm, true);
+            }
+            state_.pc = next_pc;
+            continue;
+        }
+
+        res.reason = CpuStopReason::UnimplementedInstruction;
+        res.steps = i;
+        res.fault_addr = pc;
+        res.opcode = insn;
+        res.message = "aarch64-interp: unimplemented instruction";
+        return res;
     }
 
     res.reason = CpuStopReason::StepLimit;
     res.steps = max_steps;
+    res.fault_addr = state_.pc;
     res.message = "reached step limit";
     return res;
 #endif

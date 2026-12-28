@@ -17,6 +17,7 @@ int main(int argc, char** argv) {
     bool headless = false;
     bool run_guest = false;
     bool trace_svc = false;
+    uint64_t max_steps = 100000;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -26,6 +27,8 @@ int main(int argc, char** argv) {
             run_guest = true;
         } else if (arg == "--trace-svc") {
             trace_svc = true;
+        } else if (arg == "--steps" && i + 1 < argc) {
+            max_steps = std::stoull(argv[++i]);
         } else if (nro_path.empty()) {
             nro_path = arg;
         } else {
@@ -35,12 +38,12 @@ int main(int argc, char** argv) {
     }
 
     if (nro_path.empty()) {
-        std::cout << "cauldron 0.2.0\n";
-        std::cout << "usage: cauldron <witchbrew.nro> [--headless] [--run] [--trace-svc]\n";
+        std::cout << "cauldron 0.3.0\n";
+        std::cout << "usage: cauldron <witchbrew.nro> [--headless] [--run] [--trace-svc] [--steps N]\n";
         return 2;
     }
 
-    console.info("starting Witchbrew-only Switch runtime (cauldron v0.2.0)");
+    console.info("starting Witchbrew-only Switch runtime (cauldron v0.3.0)");
 
     cauldron::NroImage nro;
     std::string err;
@@ -57,7 +60,7 @@ int main(int argc, char** argv) {
             console.error(err);
             return 1;
         }
-        const cauldron::CpuRunResult res = runtime.run(10000);
+        const cauldron::CpuRunResult res = runtime.run(max_steps);
         char buf[160];
         std::snprintf(buf, sizeof(buf),
                       "execution stopped: steps=%llu pc=0x%llx opcode=0x%08x (%s)",

@@ -13,10 +13,11 @@ struct CpuState {
     std::array<uint64_t, 31> x{};  // X0..X30 (X30 = LR)
     uint64_t sp = 0;
     uint64_t pc = 0;
-    uint64_t pstate = 0;
+    uint64_t pstate = 0;  // bits: N=31, Z=30, C=29, V=28
     uint64_t tpidrro_el0 = 0;
     uint64_t tpidr_el0 = 0;
     uint64_t cntfrq_el0 = 19200000ULL;  // Switch system tick rate: 19.2 MHz
+    uint64_t cntpct_el0 = 0;
 };
 
 enum class CpuStopReason {
