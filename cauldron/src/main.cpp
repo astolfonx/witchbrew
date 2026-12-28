@@ -35,11 +35,12 @@ int main(int argc, char** argv) {
     }
 
     if (nro_path.empty()) {
+        std::cout << "cauldron 0.2.0\n";
         std::cout << "usage: cauldron <witchbrew.nro> [--headless] [--run] [--trace-svc]\n";
         return 2;
     }
 
-    console.info("starting Witchbrew-only Switch runtime (cauldron)");
+    console.info("starting Witchbrew-only Switch runtime (cauldron v0.2.0)");
 
     cauldron::NroImage nro;
     std::string err;
