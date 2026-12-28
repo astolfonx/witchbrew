@@ -219,12 +219,20 @@ MemoryInfo MemorySpace::query_memory(uint64_t addr) const {
 
 bool MemorySpace::read(uint64_t addr, void* out, size_t size) const {
     if (size == 0) return true;
-    const MemoryRegion* r = find_region(addr);
-    if (!r || addr + size > r->base + r->size) {
-        return false;
+    uint8_t* dst = static_cast<uint8_t*>(out);
+    size_t remaining = size;
+    uint64_t cur = addr;
+    while (remaining > 0) {
+        const MemoryRegion* r = find_region(cur);
+        if (!r) return false;
+        const size_t off = static_cast<size_t>(cur - r->base);
+        const size_t avail = static_cast<size_t>(r->size) - off;
+        const size_t chunk = (remaining < avail) ? remaining : avail;
+        std::memcpy(dst, r->backing.data() + off, chunk);
+        dst += chunk;
+        cur += chunk;
+        remaining -= chunk;
     }
-    const size_t off = static_cast<size_t>(addr - r->base);
-    std::memcpy(out, r->backing.data() + off, size);
     return true;
 }
 
