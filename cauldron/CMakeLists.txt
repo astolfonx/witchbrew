@@ -9,9 +9,27 @@ add_executable(cauldron
     src/nro.cpp
     src/console.cpp
     src/window.cpp
+    src/memory.cpp
+    src/cpu.cpp
+    src/svc.cpp
+    src/runtime.cpp
 )
 
 target_include_directories(cauldron PRIVATE src)
+
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(UNICORN QUIET unicorn)
+endif()
+if(UNICORN_FOUND)
+    message(STATUS "cauldron: Unicorn found, enabling AArch64 backend hook")
+    target_compile_definitions(cauldron PRIVATE CAULDRON_HAS_UNICORN=1)
+    target_include_directories(cauldron PRIVATE ${UNICORN_INCLUDE_DIRS})
+    target_link_directories(cauldron PRIVATE ${UNICORN_LIBRARY_DIRS})
+    target_link_libraries(cauldron PRIVATE ${UNICORN_LIBRARIES})
+else()
+    message(STATUS "cauldron: Unicorn not found, using built-in stub-aarch64 backend")
+endif()
 
 find_package(SDL2 QUIET)
 if(SDL2_FOUND)
