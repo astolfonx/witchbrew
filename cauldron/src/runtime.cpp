@@ -72,6 +72,11 @@ bool Runtime::load(const NroImage& nro, std::string& error) {
         error = "failed to map TLS: " + error;
         return false;
     }
+    if (!mem_.map_region(MemorySpace::kThreadTlsBase, MemorySpace::kThreadTlsSize,
+                         MemoryState::ThreadLocal, PermRW, error)) {
+        error = "failed to map thread-local regions: " + error;
+        return false;
+    }
 
     CpuState& st = cpu_.state();
     st = CpuState{};
@@ -80,7 +85,11 @@ bool Runtime::load(const NroImage& nro, std::string& error) {
     st.tpidrro_el0 = MemorySpace::kTlsBase;
     st.tpidr_el0 = MemorySpace::kTlsBase + 0x200;
     st.x[0] = 0;  // config pointer (0 = direct execution)
-    st.x[1] = 0xFFFF8001ULL;  // main thread handle
+    // This is the main *thread* handle, not CUR_PROCESS_HANDLE (0xFFFF8001).
+    // Libnx reserves bit 30 in mutex tags (HANDLE_WAIT_MASK), so using the
+    // process handle here makes mutexIsLockedByCurrentThread() fail and makes
+    // virtmemFindAslr()/shmemMap() return a null mapping address.
+    st.x[1] = 0x00010001ULL;
 
     loaded_ = true;
     char buf[128];

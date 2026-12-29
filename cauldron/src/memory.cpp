@@ -156,7 +156,7 @@ uint32_t MemorySpace::set_memory_attribute(uint64_t addr, uint64_t size, uint32_
 }
 
 uint32_t MemorySpace::map_memory(uint64_t dst, uint64_t src, uint64_t size) {
-    if ((dst & kPageMask) != 0 || (src & kPageMask) != 0) {
+    if (dst == 0 || (dst & kPageMask) != 0 || (src & kPageMask) != 0) {
         return kResultInvalidAddress;
     }
     if (size == 0 || (size & kPageMask) != 0) {
@@ -169,13 +169,17 @@ uint32_t MemorySpace::map_memory(uint64_t dst, uint64_t src, uint64_t size) {
     if (overlaps(dst, size)) {
         return kResultInvalidCurrentMemory;
     }
+    // map_region() can reallocate regions_.  Keep the source address and
+    // backing allocation, not a pointer to the MemoryRegion object itself.
+    const uint64_t src_base = src_r->base;
+    const uint8_t* const src_backing = src_r->backing.data();
+    const size_t src_off = static_cast<size_t>(src - src_base);
     std::string err;
     if (!map_region(dst, size, MemoryState::Alias, PermRW, err)) {
         return kResultOutOfMemory;
     }
-    const size_t src_off = static_cast<size_t>(src - src_r->base);
     MemoryRegion* dst_r = find_region(dst);
-    std::memcpy(dst_r->backing.data(), src_r->backing.data() + src_off, static_cast<size_t>(size));
+    std::memcpy(dst_r->backing.data(), src_backing + src_off, static_cast<size_t>(size));
     return kResultSuccess;
 }
 

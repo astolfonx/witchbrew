@@ -76,8 +76,15 @@ public:
     static constexpr uint64_t kAliasSize = 0x100000000ULL;  // 4 GiB alias window
     static constexpr uint64_t kStackBase = 0x200000000ULL;
     static constexpr uint64_t kStackSize = 0x00200000ULL;   // 2 MiB main stack
+    // GetInfo describes the allocatable stack region, not just the initial
+    // main-thread mapping.  libnx needs room for thread stacks and TLS mirrors.
+    static constexpr uint64_t kStackRegionSize = 0x40000000ULL;  // 1 GiB
     static constexpr uint64_t kTlsBase = 0x210000000ULL;
     static constexpr uint64_t kTlsSize = 0x00010000ULL;     // 64 KiB TLS page block
+    // Horizon allocates each thread's 0x200-byte ThreadLocalRegion separately
+    // from its libnx TLS segment and stack.  Keep a dedicated pool for children.
+    static constexpr uint64_t kThreadTlsBase = kTlsBase + kTlsSize;
+    static constexpr uint64_t kThreadTlsSize = 0x00010000ULL;  // 128 TLR slots
 
     MemorySpace() = default;
 

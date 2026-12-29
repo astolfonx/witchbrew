@@ -233,6 +233,11 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
         uc_reg_write(uc, UC_ARM64_REG_X30, &st.x[30]);
         uc_reg_write(uc, UC_ARM64_REG_SP, &st.sp);
         uc_reg_write(uc, UC_ARM64_REG_PC, &st.pc);
+        uint64_t nzcv = st.pstate;
+        uc_reg_write(uc, UC_ARM64_REG_NZCV, &nzcv);
+        for (int i = 0; i < 32; ++i) {
+            uc_reg_write(uc, UC_ARM64_REG_V0 + i, &st.v[i]);
+        }
         uc_reg_write(uc, UC_ARM64_REG_TPIDRRO_EL0, &st.tpidrro_el0);
         uc_reg_write(uc, UC_ARM64_REG_TPIDR_EL0, &st.tpidr_el0);
     };
@@ -245,6 +250,12 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
         uc_reg_read(uc, UC_ARM64_REG_X30, &st.x[30]);
         uc_reg_read(uc, UC_ARM64_REG_SP, &st.sp);
         uc_reg_read(uc, UC_ARM64_REG_PC, &st.pc);
+        uint64_t nzcv = 0;
+        uc_reg_read(uc, UC_ARM64_REG_NZCV, &nzcv);
+        st.pstate = nzcv;
+        for (int i = 0; i < 32; ++i) {
+            uc_reg_read(uc, UC_ARM64_REG_V0 + i, &st.v[i]);
+        }
         uc_reg_read(uc, UC_ARM64_REG_TPIDRRO_EL0, &st.tpidrro_el0);
         uc_reg_read(uc, UC_ARM64_REG_TPIDR_EL0, &st.tpidr_el0);
     };
@@ -255,7 +266,9 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
         bool exited;
         std::function<void(CpuState&)> sync_from;
         std::function<void(const CpuState&)> sync_to;
-    } ctx{this, &mem_, false, sync_from_uc, sync_to_uc};
+        bool context_switched = false;
+        uint64_t steps = 0;
+    } ctx{this, &mem_, false, sync_from_uc, sync_to_uc, false, 0};
 
     uc_hook intr_hook = 0;
     uc_hook_add(uc, &intr_hook, UC_HOOK_INTR,
@@ -268,17 +281,28 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                     c->mem->read(svc_pc, &insn, sizeof(insn));
                     const uint32_t svc_id = (insn >> 5) & 0xFFFFu;
                     const uint64_t old_heap = c->mem->heap_size();
+                    // SVC results overwrite x0, so preserve the original
+                    // mapping arguments before invoking the dispatcher.
+                    uint64_t map_addr = 0;
+                    uint64_t map_size = 0;
+                    if (svc_id == 0x04 || svc_id == 0x05) {
+                        map_addr = c->self->state_.x[0];
+                        map_size = c->self->state_.x[2];
+                    } else if (svc_id == 0x13 || svc_id == 0x14) {
+                        map_addr = c->self->state_.x[1];
+                        map_size = c->self->state_.x[2];
+                    }
                     if (c->self->on_svc_ && !c->self->on_svc_(svc_id, c->self->state_)) {
                         c->exited = true;
                         uc_emu_stop(engine);
                         return;
                     }
-                    // MapSharedMemory creates a new region after Unicorn started.
-                    // Mirror that region immediately; otherwise the next guest
-                    // access to the HID shared buffer faults in Unicorn.
-                    if (svc_id == 0x13) {
-                        const uint64_t map_addr = c->self->state_.x[1];
-                        const uint64_t map_size = c->self->state_.x[2];
+                    const bool context_switched = c->self->state_.context_switched;
+                    c->self->state_.context_switched = false;
+                    // MapMemory/MapSharedMemory create regions after Unicorn
+                    // started.  Mirror the new mapping immediately; otherwise
+                    // the next guest access to an alias or shared buffer faults.
+                    if (svc_id == 0x04 || svc_id == 0x13) {
                         for (auto& r : const_cast<std::vector<MemoryRegion>&>(c->mem->regions())) {
                             if (r.base == map_addr && r.size == map_size) {
                                 uint32_t prot = UC_PROT_READ;
@@ -289,6 +313,9 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                                 break;
                             }
                         }
+                    }
+                    if (svc_id == 0x05 || svc_id == 0x14) {
+                        uc_mem_unmap(engine, map_addr, static_cast<size_t>(map_size));
                     }
                     // If SetHeapSize grew the heap, mirror the new mapping into Unicorn.
                     if (c->mem->heap_size() != old_heap && c->mem->heap_size() > 0) {
@@ -301,7 +328,22 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                             }
                         }
                     }
+                    if (context_switched) {
+                        // Do not write the target PC from inside this hook.
+                        // Restart from the saved target state in the outer loop.
+                        c->context_switched = true;
+                        uc_emu_stop(engine);
+                        return;
+                    }
                     c->sync_to(c->self->state_);
+                }),
+                &ctx, 1, 0);
+
+    uc_hook code_hook = 0;
+    uc_hook_add(uc, &code_hook, UC_HOOK_CODE,
+                reinterpret_cast<void*>(+[](uc_engine* /*engine*/, uint64_t /*address*/,
+                                            uint32_t /*size*/, void* user_data) {
+                    static_cast<HookCtx*>(user_data)->steps++;
                 }),
                 &ctx, 1, 0);
 
@@ -329,10 +371,24 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
                 &ctx, 1, 0);
 
     sync_to_uc(state_);
-    uerr = uc_emu_start(uc, state_.pc, 0, 0, static_cast<size_t>(max_steps));
-    sync_from_uc(state_);
+    uerr = UC_ERR_OK;
+    while (ctx.steps < max_steps) {
+        ctx.context_switched = false;
+        const size_t remaining = static_cast<size_t>(max_steps - ctx.steps);
+        uerr = uc_emu_start(uc, state_.pc, 0, 0, remaining);
+        if (ctx.context_switched && uerr == UC_ERR_OK) {
+            // state_ already contains the selected thread.  In particular, do
+            // not sync_from_uc() here: that would restore the old thread.
+            if (ctx.steps >= max_steps) break;
+            sync_to_uc(state_);
+            continue;
+        }
+        sync_from_uc(state_);
+        break;
+    }
     uc_close(uc);
 
+    res.steps = ctx.steps;
     if (ctx.exited) {
         res.reason = CpuStopReason::Exited;
         res.message = "guest terminated via SVC";
@@ -342,7 +398,6 @@ CpuRunResult CpuBackend::run(uint64_t max_steps) {
         res.message = std::string("unicorn stopped: ") + uc_strerror(uerr);
     } else {
         res.reason = CpuStopReason::StepLimit;
-        res.steps = max_steps;
         res.fault_addr = state_.pc;
         res.message = "reached step limit";
     }

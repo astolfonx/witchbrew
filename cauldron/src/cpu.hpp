@@ -19,6 +19,10 @@ struct CpuState {
     uint64_t tpidr_el0 = 0;
     uint64_t cntfrq_el0 = 19200000ULL;  // Switch system tick rate: 19.2 MHz
     uint64_t cntpct_el0 = 0;
+
+    // Host-side notification used by the SVC dispatcher when it switches the
+    // active guest thread.  This is not a guest register.
+    bool context_switched = false;
 };
 
 enum class CpuStopReason {

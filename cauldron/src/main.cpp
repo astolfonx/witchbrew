@@ -38,12 +38,12 @@ int main(int argc, char** argv) {
     }
 
     if (nro_path.empty()) {
-        std::cout << "cauldron 0.7.10\n";
+        std::cout << "cauldron 0.7.11\n";
         std::cout << "usage: cauldron <witchbrew.nro> [--headless] [--run] [--trace-svc] [--steps N]\n";
         return 2;
     }
 
-    console.info("starting Witchbrew-only Switch runtime (cauldron v0.7.10: Unicorn AArch64 + appletOE domain stubs)");
+    console.info("starting Witchbrew-only Switch runtime (cauldron v0.7.11: Unicorn AArch64 + appletOE domain stubs)");
 
     cauldron::NroImage nro;
     std::string err;
@@ -73,7 +73,8 @@ int main(int argc, char** argv) {
             console.info(buf);
         } else {
             console.warn(buf);
-            if (res.reason == cauldron::CpuStopReason::MemoryFault) {
+            if (res.reason == cauldron::CpuStopReason::MemoryFault ||
+                res.reason == cauldron::CpuStopReason::StepLimit) {
                 const auto& st = runtime.cpu().state();
                 char rbuf[384];
                 std::snprintf(rbuf, sizeof(rbuf),
