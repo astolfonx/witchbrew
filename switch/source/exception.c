@@ -18,7 +18,7 @@ _Static_assert(sizeof(ExceptionContext) == 0x330, "exception_entry.s CTX_SIZE");
 
 bool exception_saw_blank_svc;
 
-enum { EC_SVC64 = 0x15, EC_IABT = 0x20, EC_DABT = 0x24 };
+enum { EC_SVC64 = 0x15, EC_SYS64 = 0x18, EC_IABT = 0x20, EC_DABT = 0x24 };
 
 static void report(const ExceptionContext* c) {
     char at[96], from[96];
@@ -54,6 +54,24 @@ void guest_exception(ExceptionContext* c) {
         if (vmem_fault(c->far, write ? 2 : 1)) return;
     } else if (ec == EC_IABT) {
         if (vmem_fault(c->far, 4)) return;
+    } else if (ec == EC_SYS64) {
+        // EC 0x18 is a trapped AArch64 system instruction. Horizon can
+        // disable CNTVCT_EL0 at EL0; ISS carries its S3_3_C14_C0_2 encoding.
+        // svcGetSystemTick is Horizon's CNTPCT-based monotonic clock (there
+        // is no virtual-counter offset), and does not itself read CNTVCT.
+        uint32_t iss = c->esr & 0x1FFFFFF;
+        uint32_t op0 = (iss >> 20) & 3, op1 = (iss >> 14) & 7;
+        uint32_t op2 = (iss >> 17) & 7, crn = (iss >> 10) & 0xF;
+        uint32_t crm = (iss >> 1) & 0xF;
+        if (op0 == 3 && op1 == 3 && op2 == 2 && crn == 14 && crm == 0 && (iss & 1)) {
+            unsigned rt = (iss >> 5) & 0x1F;
+            uint64_t tick = svcGetSystemTick();
+            if (rt < 30) c->x[rt] = tick;
+            else if (rt == 30) c->lr = tick;  // x30 is saved separately as lr.
+            // Rt == 31 is xzr: the read has no destination to update.
+            c->pc += 4;
+            return;
+        }
     } else if (ec == EC_SVC64 && !(c->esr & 0xFFFF)) {
         // `svc #0`, Linux's own. The kernel leaves pc on the instruction.
         //
